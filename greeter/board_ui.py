@@ -76,6 +76,10 @@ class BoardViewState:
     mode: str = "STANDBY"
     notice_text: str = ""
     qr_path: str = DEFAULT_QR_PATH
+    matched_item_name: str = ""
+    matched_item_price: str = ""
+    matched_item_image_path: str = ""
+    matched_item_status: str = ""
 
 
 def status_message_for_mode(mode: str, default_badge: str = "AI 接待员在线") -> Tuple[str, str]:
@@ -119,6 +123,9 @@ class BoardUI:
         self._qr_cache_path: Optional[str] = None
         self._qr_cache_mtime: Optional[float] = None
         self._qr_cache_img: Any = None
+        self._item_cache_path: Optional[str] = None
+        self._item_cache_mtime: Optional[float] = None
+        self._item_cache_img: Any = None
         self._init_maix_image()
 
     def _init_maix_image(self) -> None:
@@ -155,6 +162,28 @@ class BoardUI:
             self._qr_cache_mtime = mtime
             self._qr_cache_img = qr_img
             return qr_img
+        except Exception:
+            return None
+
+    def _load_item_image(self, image_path: str, size: int = 176) -> Any:
+        """加载并缓存商品入库照片（缩放至 176x176），失败安全返回 None。"""
+        if self._maix_image is None or not image_path:
+            return None
+        path = Path(image_path)
+        if not path.is_file():
+            self._item_cache_path = None
+            self._item_cache_img = None
+            return None
+        try:
+            mtime = path.stat().st_mtime
+            if self._item_cache_path == str(path) and self._item_cache_mtime == mtime:
+                return self._item_cache_img
+            item_img = self._maix_image.load(str(path))
+            item_img = item_img.resize(size, size)
+            self._item_cache_path = str(path)
+            self._item_cache_mtime = mtime
+            self._item_cache_img = item_img
+            return item_img
         except Exception:
             return None
 
@@ -352,33 +381,53 @@ class BoardUI:
         canvas.draw_rect(cx1, cy1, cw, ch, color=card_bg, thickness=-1)
         canvas.draw_rect(cx1, cy1, cw, ch, color=border_card, thickness=1)
 
-        qr_img = self._load_qr_image(view.qr_path, size=176)
-        if qr_img is not None:
-            canvas.draw_string(cx1 + 42, cy1 + 14, "扫码联系店长", color=ivory, scale=0.86)
-            # 白色垫底区域 (192x192) 居中于 220px 宽卡片 -> x=392+14=406
-            mat_x, mat_y, mat_s = cx1 + 14, cy1 + 48, 192
-            canvas.draw_rect(mat_x, mat_y, mat_s, mat_s, color=qr_mat, thickness=-1)
-            # 二维码 (176x176) 在垫底内四周留 8px 白边方便扫码
-            canvas.draw_image(mat_x + 8, mat_y + 8, qr_img)
-            self._draw_line_safe(canvas, cx1 + 16, cy1 + 256, cx1 + cw - 16, cy1 + 256, color=line_dim, thickness=1)
-            canvas.draw_string(cx1 + 18, cy1 + 268, f"营业  {(view.business_hours or '09:00-21:00')[:13]}", color=muted, scale=0.72)
-            if view.wifi_name:
-                canvas.draw_string(cx1 + 18, cy1 + 298, f"WiFi  {view.wifi_name[:12]}", color=gold_bright, scale=0.72)
+        if view.matched_item_name:
+            # 商品核对卡：命中问价时展示入库照片、商品名、暖金价格与库存状态
+            canvas.draw_string(cx1 + 60, cy1 + 14, "商品核对", color=gold, scale=0.86)
+            frame_x, frame_y, frame_s = cx1 + 14, cy1 + 48, 192
+            item_img = self._load_item_image(view.matched_item_image_path, size=176)
+            if item_img is not None:
+                canvas.draw_rect(frame_x, frame_y, frame_s, frame_s, color=bg, thickness=-1)
+                canvas.draw_rect(frame_x, frame_y, frame_s, frame_s, color=border_card, thickness=1)
+                canvas.draw_image(frame_x + 8, frame_y + 8, item_img)
             else:
-                canvas.draw_string(cx1 + 18, cy1 + 298, "留资 / 定制 / 售后", color=subtle, scale=0.70)
+                canvas.draw_rect(frame_x, frame_y, frame_s, frame_s, color=bg, thickness=-1)
+                canvas.draw_rect(frame_x, frame_y, frame_s, frame_s, color=border_card, thickness=1)
+                canvas.draw_string(frame_x + 36, frame_y + 82, "暂无入库照片", color=subtle, scale=0.76)
+            self._draw_line_safe(canvas, cx1 + 16, cy1 + 256, cx1 + cw - 16, cy1 + 256, color=line_dim, thickness=1)
+            canvas.draw_string(cx1 + 18, cy1 + 268, view.matched_item_name[:12], color=ivory, scale=0.82)
+            price_text = view.matched_item_price[:10] if view.matched_item_price else "请咨询店长"
+            canvas.draw_string(cx1 + 18, cy1 + 298, price_text, color=gold_bright, scale=0.88)
+            if view.matched_item_status:
+                canvas.draw_string(cx1 + 132, cy1 + 302, view.matched_item_status[:6], color=muted, scale=0.68)
         else:
-            canvas.draw_string(cx1 + 20, cy1 + 22, "STORE INFO", color=gold, scale=0.68)
-            canvas.draw_string(cx1 + 20, cy1 + 48, "门店信息", color=ivory, scale=1.02)
-            self._draw_line_safe(canvas, cx1 + 20, cy1 + 92, cx1 + cw - 20, cy1 + 92, color=line_dim, thickness=1)
-            canvas.draw_string(cx1 + 20, cy1 + 112, "营业时间", color=subtle, scale=0.72)
-            canvas.draw_string(cx1 + 20, cy1 + 138, (view.business_hours or "09:00 - 21:00")[:14], color=ivory, scale=0.84)
-            canvas.draw_string(cx1 + 20, cy1 + 190, "客用 Wi-Fi", color=subtle, scale=0.72)
-            wifi_line = view.wifi_name[:14] if view.wifi_name else "未设置"
-            canvas.draw_string(cx1 + 20, cy1 + 216, wifi_line, color=gold_bright, scale=0.84)
-            if view.wifi_password:
-                canvas.draw_string(cx1 + 20, cy1 + 248, f"密码  {view.wifi_password[:12]}", color=muted, scale=0.72)
-            self._draw_line_safe(canvas, cx1 + 20, cy1 + 286, cx1 + cw - 20, cy1 + 286, color=line_dim, thickness=1)
-            canvas.draw_string(cx1 + 20, cy1 + 298, "后台可上传店长二维码", color=subtle, scale=0.66)
+            qr_img = self._load_qr_image(view.qr_path, size=176)
+            if qr_img is not None:
+                canvas.draw_string(cx1 + 42, cy1 + 14, "扫码联系店长", color=ivory, scale=0.86)
+                # 白色垫底区域 (192x192) 居中于 220px 宽卡片 -> x=392+14=406
+                mat_x, mat_y, mat_s = cx1 + 14, cy1 + 48, 192
+                canvas.draw_rect(mat_x, mat_y, mat_s, mat_s, color=qr_mat, thickness=-1)
+                # 二维码 (176x176) 在垫底内四周留 8px 白边方便扫码
+                canvas.draw_image(mat_x + 8, mat_y + 8, qr_img)
+                self._draw_line_safe(canvas, cx1 + 16, cy1 + 256, cx1 + cw - 16, cy1 + 256, color=line_dim, thickness=1)
+                canvas.draw_string(cx1 + 18, cy1 + 268, f"营业  {(view.business_hours or '09:00-21:00')[:13]}", color=muted, scale=0.72)
+                if view.wifi_name:
+                    canvas.draw_string(cx1 + 18, cy1 + 298, f"WiFi  {view.wifi_name[:12]}", color=gold_bright, scale=0.72)
+                else:
+                    canvas.draw_string(cx1 + 18, cy1 + 298, "留资 / 定制 / 售后", color=subtle, scale=0.70)
+            else:
+                canvas.draw_string(cx1 + 20, cy1 + 22, "STORE INFO", color=gold, scale=0.68)
+                canvas.draw_string(cx1 + 20, cy1 + 48, "门店信息", color=ivory, scale=1.02)
+                self._draw_line_safe(canvas, cx1 + 20, cy1 + 92, cx1 + cw - 20, cy1 + 92, color=line_dim, thickness=1)
+                canvas.draw_string(cx1 + 20, cy1 + 112, "营业时间", color=subtle, scale=0.72)
+                canvas.draw_string(cx1 + 20, cy1 + 138, (view.business_hours or "09:00 - 21:00")[:14], color=ivory, scale=0.84)
+                canvas.draw_string(cx1 + 20, cy1 + 190, "客用 Wi-Fi", color=subtle, scale=0.72)
+                wifi_line = view.wifi_name[:14] if view.wifi_name else "未设置"
+                canvas.draw_string(cx1 + 20, cy1 + 216, wifi_line, color=gold_bright, scale=0.84)
+                if view.wifi_password:
+                    canvas.draw_string(cx1 + 20, cy1 + 248, f"密码  {view.wifi_password[:12]}", color=muted, scale=0.72)
+                self._draw_line_safe(canvas, cx1 + 20, cy1 + 286, cx1 + cw - 20, cy1 + 286, color=line_dim, thickness=1)
+                canvas.draw_string(cx1 + 20, cy1 + 298, "后台可上传店长二维码", color=subtle, scale=0.66)
 
         # 5. 极简底栏 (y=434..480)
         self._draw_line_safe(canvas, 0, 434, self.width, 434, color=line_dim, thickness=1)

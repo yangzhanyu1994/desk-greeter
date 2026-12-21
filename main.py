@@ -354,6 +354,10 @@ class DeskGreeterApp:
     def _build_view_state(self, settings: dict[str, Any]) -> BoardViewState:
         stats = self.storage.get_today_stats()
         today_visitors = int(stats.get("sessions_count", stats.get("visitors", 0)) or 0)
+        matched = None
+        getter = getattr(self.web_context, "get_last_matched_item", None)
+        if callable(getter):
+            matched = getter(max_age_sec=20.0)
         return BoardViewState(
             shop_name=settings.get("shop_name") or "欢迎光临",
             status_badge=settings.get("shop_status") or settings.get("status_label") or "AI 接待员在线",
@@ -365,6 +369,10 @@ class DeskGreeterApp:
             today_visitors=today_visitors,
             mode=self.guard.state.value,
             qr_path=str(self.qr_path),
+            matched_item_name=str(matched.get("name", "")) if isinstance(matched, dict) else "",
+            matched_item_price=str(matched.get("price", "")) if isinstance(matched, dict) else "",
+            matched_item_image_path=str(matched.get("image_path", "")) if isinstance(matched, dict) else "",
+            matched_item_status=str(matched.get("stock_status", "")) if isinstance(matched, dict) else "",
         )
 
     def _register_signals(self) -> None:

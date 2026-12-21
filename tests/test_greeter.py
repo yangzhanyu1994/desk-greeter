@@ -178,6 +178,44 @@ class TestStorage(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.add_catalog_item(name="   ")
 
+    def test_catalog_image_path_migration_and_crud(self) -> None:
+        import sqlite3
+
+        old_db = Path(self.tmpdir.name) / "legacy.db"
+        conn = sqlite3.connect(str(old_db))
+        conn.execute(
+            """
+            CREATE TABLE catalog_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                aliases TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT '',
+                price TEXT NOT NULL DEFAULT '',
+                stock_status TEXT NOT NULL DEFAULT 'in_stock',
+                highlights TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "INSERT INTO catalog_items (name, price, updated_at) VALUES ('旧商品', '5元', '2026-01-01T00:00:00')"
+        )
+        conn.commit()
+        conn.close()
+
+        migrated = storage_mod.GreeterStorage(old_db)
+        try:
+            items = migrated.list_catalog_items()
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["image_path"], "")
+            created = migrated.add_catalog_item(name="新商品", price="12元", image_path="/tmp/a.png")
+            self.assertEqual(created["image_path"], "/tmp/a.png")
+            updated = migrated.update_catalog_item(created["id"], image_path="/tmp/b.png")
+            self.assertEqual(updated["image_path"], "/tmp/b.png")
+        finally:
+            migrated.close()
+
     def test_sessions_leads_stats_and_csv(self) -> None:
         today = storage_mod._today_str()
         s1 = self.store.create_session(trigger_type="vision_auto", started_at=f"{today}T10:00:00")
@@ -720,11 +758,39 @@ class TestWebServerE2E(unittest.TestCase):
         self.assertTrue(qa_res["ok"])
         self.assertTrue(qa_res["saved"])
         self.assertEqual(qa_res["item"]["price"], "10元")
+        qa_id = qa_res["id"]
+        saved_img_path = Path(qa_res["item"]["image_path"])
+        self.assertTrue(saved_img_path.is_file())
+        self.assertEqual(qa_res["item"]["image_url"], f"/api/catalog/image/{qa_id}")
+
+        # 校验图片读取接口与非数字 ID 400
+        st, img_bytes, img_hdrs = self._req("GET", f"/api/catalog/image/{qa_id}")
+        self.assertEqual(st, 200)
+        self.assertEqual(img_bytes, MINIMAL_PNG_BYTES)
+        self.assertIn("image/png", img_hdrs.get("Content-Type", ""))
+
+        st, _, _ = self._req("GET", "/api/catalog/image/not-a-number")
+        self.assertEqual(st, 400)
 
         st, lk_visual = self._json_post("/api/tools/lookup_catalog", {"query": "哑光杯身"})
         self.assertEqual(st, 200)
         self.assertEqual(lk_visual["count"], 1)
         self.assertEqual(lk_visual["items"][0]["price"], "10元")
+
+        # 校验 /api/state 透出 last_matched_item 且支持过期
+        st, raw_state, _ = self._req("GET", "/api/state")
+        self.assertEqual(st, 200)
+        st_data = json.loads(raw_state.decode("utf-8"))
+        self.assertIsNotNone(st_data["last_matched_item"])
+        self.assertEqual(st_data["last_matched_item"]["name"], "白色陶瓷马克杯")
+        self.assertEqual(st_data["last_matched_item"]["price"], "10元")
+        self.assertIsNone(self.ctx.get_last_matched_item(max_age_sec=0.0))
+
+        # 删除商品时安全清理对应图片文件
+        st, raw_del, _ = self._req("DELETE", f"/api/catalog?id={qa_id}")
+        self.assertEqual(st, 200)
+        self.assertTrue(json.loads(raw_del.decode("utf-8"))["ok"])
+        self.assertFalse(saved_img_path.exists())
 
         with mock.patch.object(ocr_importer, "describe_product_from_image", return_value=fake_resp):
             st, qa_preview = self._json_post(
@@ -914,6 +980,17 @@ class TestBoardAndBusyLock(unittest.TestCase):
         badge, notice = board_ui.status_message_for_mode("ERROR_RECOVER")
         self.assertEqual(badge, "服务异常")
         self.assertIn("老板", notice)
+
+        view = board_ui.BoardViewState(
+            matched_item_name="白色陶瓷马克杯",
+            matched_item_price="10元",
+            matched_item_image_path="/tmp/nonexistent.png",
+            matched_item_status="在售",
+        )
+        self.assertEqual(view.matched_item_name, "白色陶瓷马克杯")
+        self.assertEqual(view.matched_item_price, "10元")
+        ui = board_ui.BoardUI()
+        self.assertIsNone(ui._load_item_image(view.matched_item_image_path))
 
     def test_busy_lock_acquire_and_safe_release(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

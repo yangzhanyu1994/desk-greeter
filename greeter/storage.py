@@ -25,6 +25,7 @@ _CATALOG_EDITABLE_FIELDS = (
     "price",
     "stock_status",
     "highlights",
+    "image_path",
     "enabled",
 )
 
@@ -128,6 +129,7 @@ class GreeterStorage:
                     price TEXT NOT NULL DEFAULT '',
                     stock_status TEXT NOT NULL DEFAULT 'in_stock',
                     highlights TEXT NOT NULL DEFAULT '',
+                    image_path TEXT NOT NULL DEFAULT '',
                     enabled INTEGER NOT NULL DEFAULT 1,
                     updated_at TEXT NOT NULL
                 );
@@ -163,6 +165,15 @@ class GreeterStorage:
                     ON leads(created_at);
                 """
             )
+            # 平滑迁移旧库：若 catalog_items 缺少 image_path 列则自动补齐
+            cols = {
+                row["name"]
+                for row in self._conn.execute("PRAGMA table_info(catalog_items)").fetchall()
+            }
+            if "image_path" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE catalog_items ADD COLUMN image_path TEXT NOT NULL DEFAULT ''"
+                )
             self._conn.commit()
 
     # ------------------------------------------------------------------
@@ -248,6 +259,7 @@ class GreeterStorage:
         stock_status: str = "in_stock",
         highlights: str = "",
         enabled: bool = True,
+        image_path: str = "",
     ) -> dict[str, Any]:
         """新增一条商品/服务记录并返回完整字典。"""
         clean_name = str(name).strip()
@@ -258,8 +270,8 @@ class GreeterStorage:
             cur = self._conn.execute(
                 """
                 INSERT INTO catalog_items
-                    (name, aliases, category, price, stock_status, highlights, enabled, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (name, aliases, category, price, stock_status, highlights, image_path, enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     clean_name,
@@ -268,6 +280,7 @@ class GreeterStorage:
                     str(price or "").strip(),
                     str(stock_status or "in_stock").strip(),
                     str(highlights or "").strip(),
+                    str(image_path or "").strip(),
                     1 if enabled else 0,
                     now,
                 ),
@@ -365,8 +378,8 @@ class GreeterStorage:
                 self._conn.execute(
                     """
                     INSERT INTO catalog_items
-                        (name, aliases, category, price, stock_status, highlights, enabled, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (name, aliases, category, price, stock_status, highlights, image_path, enabled, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         clean_name,
@@ -375,6 +388,7 @@ class GreeterStorage:
                         str(item.get("price", "") or "").strip(),
                         str(item.get("stock_status", "in_stock") or "in_stock").strip(),
                         str(item.get("highlights", "") or "").strip(),
+                        str(item.get("image_path", "") or "").strip(),
                         1 if item.get("enabled", True) else 0,
                         now,
                     ),

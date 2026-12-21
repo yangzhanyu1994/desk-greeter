@@ -36,7 +36,22 @@ DEFAULT_PORT = 8088
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024       # 普通 JSON 请求上限 2 MB
 MAX_UPLOAD_BODY_BYTES = 12 * 1024 * 1024    # 图片上传 JSON 上限 12 MB
 MAX_QR_BYTES = 2 * 1024 * 1024              # 二维码 PNG 原始文件上限 2 MB
+MAX_CATALOG_IMAGE_BYTES = 4 * 1024 * 1024   # 商品入库照片原始文件上限 4 MB
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+_IMAGE_EXT_BY_MIME = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
+_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
 
 # ---------------------------------------------------------------------------
 # 老板配店后台 HTML（纯内联 CSS/JS，无外部 CDN，严禁 Emoji）
@@ -829,8 +844,12 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     }
     tb.innerHTML = filtered.map(function(it) {
       var cls = it.stock_status === '售罄' ? 'err' : (it.stock_status === '紧张' ? 'warn' : 'ok');
+      var thumb = it.image_url
+        ? '<img src="' + escapeHtml(it.image_url) + '" alt="" style="width:40px;height:40px;object-fit:cover;border-radius:6px;border:1px solid var(--line);flex-shrink:0;">'
+        : '';
       return '<tr>' +
-        '<td><strong>' + escapeHtml(it.name) + '</strong><div class="hint">' + escapeHtml(it.aliases || '') + '</div></td>' +
+        '<td><div style="display:flex;align-items:center;gap:8px;">' + thumb +
+        '<div><strong>' + escapeHtml(it.name) + '</strong><div class="hint">' + escapeHtml(it.aliases || '') + '</div></div></div></td>' +
         '<td>' + escapeHtml(it.category || '通用') + '</td>' +
         '<td>' + escapeHtml(it.price || '待确认') + '</td>' +
         '<td><span class="tag ' + cls + '">' + escapeHtml(it.stock_status || '在售') + '</span></td>' +
@@ -1245,6 +1264,43 @@ def _extract_png_bytes(body: bytes, content_type: str) -> bytes:
     return png_bytes
 
 
+def _detect_image_mime_and_ext(data: bytes) -> Optional[Tuple[str, str]]:
+    """根据图片魔数识别 MIME 类型与扩展名，仅允许 PNG/JPEG/WEBP/GIF。"""
+    if data.startswith(PNG_MAGIC):
+        return "image/png", "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "jpg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp", "webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif", "gif"
+    return None
+
+
+def _extract_catalog_image_bytes(image_base64: str) -> Tuple[bytes, str]:
+    """校验并解码商品入库照片（支持 PNG/JPEG/WEBP/GIF，上限 4 MB）。"""
+    _, compact_b64 = ocr_importer.validate_image_base64(
+        image_base64,
+        max_bytes=MAX_CATALOG_IMAGE_BYTES,
+    )
+    img_bytes = base64.b64decode(compact_b64, validate=True)
+    detected = _detect_image_mime_and_ext(img_bytes)
+    if detected is None:
+        raise ValueError("商品图片格式不受支持：仅接受有效的 PNG/JPEG/WEBP/GIF 文件")
+    return img_bytes, detected[1]
+
+
+def _is_path_within_dir(target: Path, base_dir: Path) -> bool:
+    """校验目标路径解析后严格位于指定目录内（防止路径穿越）。"""
+    try:
+        resolved_target = target.resolve()
+        resolved_base = base_dir.resolve()
+        resolved_target.relative_to(resolved_base)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _atomic_write_bytes(target_path: Path, data: bytes) -> None:
     """原子写入二进制文件，防止写入中断导致文件损坏。"""
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1284,10 +1340,83 @@ class WebAppContext:
         self.data_dir = Path(data_dir) if data_dir else Path("data")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.qr_path = self.data_dir / "owner_qr.png"
+        # 默认与数据库文件同级的 catalog_images 目录
+        db_path_attr = getattr(storage, "db_path", None)
+        if db_path_attr:
+            self.catalog_images_dir = Path(db_path_attr).resolve().parent / "catalog_images"
+        else:
+            self.catalog_images_dir = self.data_dir.resolve() / "catalog_images"
+        self.catalog_images_dir.mkdir(parents=True, exist_ok=True)
         self.ocr_api_key = ocr_api_key
         self.ocr_base_url = ocr_base_url
         self._lock = threading.Lock()
         self.pending_sync = False
+        self._last_matched_item: Optional[Dict[str, Any]] = None
+        self._last_matched_ts: float = 0.0
+
+    def attach_image_url(self, item: Dict[str, Any]) -> Dict[str, Any]:
+        """为存在 image_path 的商品字典补充 image_url。"""
+        out = dict(item)
+        img_path = str(out.get("image_path") or "").strip()
+        item_id = out.get("id")
+        if img_path and item_id is not None:
+            out["image_url"] = f"/api/catalog/image/{item_id}"
+        else:
+            out["image_url"] = ""
+        return out
+
+    def set_last_matched_item(self, item: Optional[Dict[str, Any]]) -> None:
+        """线程安全地记录最近一次 lookup_catalog 命中的商品。"""
+        with self._lock:
+            if not item:
+                self._last_matched_item = None
+                self._last_matched_ts = 0.0
+                return
+            enriched = self.attach_image_url(item)
+            now_epoch = time.time()
+            self._last_matched_item = {
+                "id": enriched.get("id"),
+                "name": str(enriched.get("name") or ""),
+                "price": str(enriched.get("price") or ""),
+                "stock_status": str(enriched.get("stock_status") or ""),
+                "image_path": str(enriched.get("image_path") or ""),
+                "image_url": str(enriched.get("image_url") or ""),
+                "matched_at": now_epoch,
+            }
+            self._last_matched_ts = now_epoch
+
+    def get_last_matched_item(self, max_age_sec: float = 20.0) -> Optional[Dict[str, Any]]:
+        """线程安全地读取最近命中商品；超过 max_age_sec 秒自动视为过期返回 None。"""
+        with self._lock:
+            if self._last_matched_item is None:
+                return None
+            if max_age_sec >= 0 and (time.time() - self._last_matched_ts) > max_age_sec:
+                return None
+            return dict(self._last_matched_item)
+
+    def save_catalog_image(self, item_id: int, image_base64: str) -> str:
+        """校验并原子保存商品入库照片至 catalog_images_dir，返回绝对路径字符串。"""
+        img_bytes, ext = _extract_catalog_image_bytes(image_base64)
+        self.catalog_images_dir.mkdir(parents=True, exist_ok=True)
+        target_path = self.catalog_images_dir / f"item_{int(item_id)}.{ext}"
+        _atomic_write_bytes(target_path, img_bytes)
+        return str(target_path.resolve())
+
+    def delete_catalog_image_safely(self, image_path: str) -> bool:
+        """仅当 image_path 位于 catalog_images_dir 内时安全删除图片文件。"""
+        raw = str(image_path or "").strip()
+        if not raw:
+            return False
+        target = Path(raw)
+        if not _is_path_within_dir(target, self.catalog_images_dir):
+            return False
+        try:
+            if target.is_file():
+                target.unlink()
+                return True
+        except OSError:
+            return False
+        return False
 
     def list_presets(self) -> List[Dict[str, Any]]:
         """兼容获取 4 套行业预设列表。"""
@@ -1591,7 +1720,7 @@ def _make_handler_class(ctx: WebAppContext):
 
                 if path == "/api/state":
                     stats = ctx.storage.get_today_stats() if hasattr(ctx.storage, "get_today_stats") else {}
-                    catalog = ctx.list_catalog()
+                    catalog = [ctx.attach_image_url(it) for it in ctx.list_catalog()]
                     leads = ctx.storage.list_recent_leads(limit=20) if hasattr(ctx.storage, "list_recent_leads") else []
                     sessions = (
                         ctx.storage.list_recent_sessions(limit=20)
@@ -1608,6 +1737,7 @@ def _make_handler_class(ctx: WebAppContext):
                             "catalog": catalog,
                             "recent_leads": leads,
                             "recent_sessions": sessions,
+                            "last_matched_item": ctx.get_last_matched_item(),
                             "has_qrcode": ctx.qr_path.is_file(),
                             "runtime": {
                                 "active": bool(ctx.is_active_fn()),
@@ -1621,10 +1751,37 @@ def _make_handler_class(ctx: WebAppContext):
                 if path == "/api/catalog":
                     q = (qs.get("q") or [""])[0].strip()
                     if q and hasattr(ctx.storage, "search_catalog"):
-                        items = ctx.storage.search_catalog(q)
+                        raw_items = ctx.storage.search_catalog(q)
                     else:
-                        items = ctx.list_catalog()
+                        raw_items = ctx.list_catalog()
+                    items = [ctx.attach_image_url(it) for it in raw_items]
                     self._send_json(HTTPStatus.OK, {"ok": True, "items": items, "count": len(items)})
+                    return
+
+                if path.startswith("/api/catalog/image/"):
+                    item_id_str = path.split("/api/catalog/image/", 1)[1].strip()
+                    if not item_id_str.isdigit():
+                        raise ValueError("商品图片 id 必须为正整数")
+                    item = ctx.storage.get_catalog_item(int(item_id_str)) if hasattr(ctx.storage, "get_catalog_item") else None
+                    if not item:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "商品不存在"})
+                        return
+                    img_path_str = str(item.get("image_path") or "").strip()
+                    if not img_path_str:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "商品未保存图片"})
+                        return
+                    img_path = Path(img_path_str)
+                    if not _is_path_within_dir(img_path, ctx.catalog_images_dir) or not img_path.is_file():
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "商品图片文件不存在"})
+                        return
+                    mime = _MIME_BY_EXT.get(img_path.suffix.lower(), "application/octet-stream")
+                    data = img_path.read_bytes()
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        data,
+                        mime,
+                        extra_headers={"Cache-Control": "public, max-age=300"},
+                    )
                     return
 
                 if path == "/api/qrcode.png":
@@ -1726,6 +1883,13 @@ def _make_handler_class(ctx: WebAppContext):
                         item_id = ctx.save_catalog_item(item)
                         item["id"] = item_id
                         saved = True
+                        saved_img_path = ctx.save_catalog_image(item_id, img_b64)
+                        item["image_path"] = saved_img_path
+                        if hasattr(ctx.storage, "update_catalog_item"):
+                            updated = ctx.storage.update_catalog_item(item_id, image_path=saved_img_path)
+                            if isinstance(updated, dict):
+                                item.update(updated)
+                        item = ctx.attach_image_url(item)
                     self._send_json(
                         HTTPStatus.OK,
                         {
@@ -1806,7 +1970,10 @@ def _make_handler_class(ctx: WebAppContext):
                 if path == "/api/tools/lookup_catalog":
                     body = self._read_json()
                     query = str(body.get("query") or "").strip()
-                    items = ctx.storage.search_catalog(query) if query else ctx.list_catalog()
+                    raw_items = ctx.storage.search_catalog(query) if query else ctx.list_catalog()
+                    items = [ctx.attach_image_url(it) for it in raw_items]
+                    if items:
+                        ctx.set_last_matched_item(items[0])
                     self._send_json(
                         HTTPStatus.OK,
                         {
@@ -1950,8 +2117,16 @@ def _make_handler_class(ctx: WebAppContext):
 
                 if not item_id_str.isdigit():
                     raise ValueError("商品 id 必须为正整数")
-                deleted = ctx.storage.delete_catalog_item(int(item_id_str))
-                self._send_json(HTTPStatus.OK, {"ok": bool(deleted), "id": int(item_id_str)})
+                item_id = int(item_id_str)
+                existing_item = (
+                    ctx.storage.get_catalog_item(item_id)
+                    if hasattr(ctx.storage, "get_catalog_item")
+                    else None
+                )
+                deleted = ctx.storage.delete_catalog_item(item_id)
+                if deleted and isinstance(existing_item, dict):
+                    ctx.delete_catalog_image_safely(str(existing_item.get("image_path") or ""))
+                self._send_json(HTTPStatus.OK, {"ok": bool(deleted), "id": item_id})
             except Exception as exc:
                 self._handle_error(exc)
 
