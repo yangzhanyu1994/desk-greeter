@@ -120,10 +120,13 @@ PY
     fi
   fi
   PACK_ITEMS+=("data/greeter.db")
+  if [[ -f "${SCRIPT_DIR}/data/owner_qr.png" ]]; then
+    PACK_ITEMS+=("data/owner_qr.png")
+  fi
   if [[ -d "${SCRIPT_DIR}/data/catalog_images" ]]; then
     PACK_ITEMS+=("data/catalog_images")
   fi
-  echo "已启用 --with-data：将一并同步 data/greeter.db 与 data/catalog_images/（不含 *.db-wal/*.db-shm）"
+  echo "已启用 --with-data：将一并同步 data/greeter.db、owner_qr.png（如有）与 data/catalog_images/"
 fi
 
 echo "部署目标: ${TARGET_HOST}:${APP_DIR}"

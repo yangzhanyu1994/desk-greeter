@@ -72,8 +72,9 @@ def main() -> int:
                 sim_state["pending_sync"] = not synced
                 status = "synced" if synced else "deferred"
             elif isinstance(synced, dict):
-                status = str(synced.get("status", "synced"))
-                sim_state["pending_sync"] = bool(synced.get("pending", status == "deferred"))
+                pending = bool(synced.get("pending_sync", synced.get("pending", False)))
+                status = str(synced.get("status") or ("deferred" if pending else "synced"))
+                sim_state["pending_sync"] = pending
             else:
                 status = "synced"
                 sim_state["pending_sync"] = False
