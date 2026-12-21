@@ -1,8 +1,11 @@
 """2.4 英寸触屏迎宾待机 UI（640x480，适配 MaixPy）。
 
+视觉规范：曜石黑 (#0F1012) + 暖香槟金 (#D4AF6E) + 象牙白 (#F5F3EE) + AI 声波光环。
+
 重要约束：
 1. 板载字体 SourceHanSansCN-Regular.otf 不支持 Emoji，所有文本严禁出现 Emoji。
 2. 无 maix 包时可安全 import，便于电脑端运行单元测试。
+3. 仅使用 MaixPy 原生矩形、圆形、线条与文字绘制 API，零重型依赖。
 """
 
 from __future__ import annotations
@@ -18,8 +21,8 @@ DEFAULT_FONT_PATH = "/maixapp/assets/SourceHanSansCN-Regular.otf"
 DEFAULT_QR_PATH = "data/owner_qr.png"
 
 # 触控热区定义：(x1, y1, x2, y2)
-HITBOX_CONSULT: Tuple[int, int, int, int] = (32, 316, 336, 404)
-HITBOX_EXIT: Tuple[int, int, int, int] = (530, 434, 626, 474)
+HITBOX_CONSULT: Tuple[int, int, int, int] = (28, 344, 370, 408)
+HITBOX_EXIT: Tuple[int, int, int, int] = (534, 442, 612, 472)
 
 
 def _in_box(x: int, y: int, box: Tuple[int, int, int, int]) -> bool:
@@ -63,8 +66,8 @@ class BoardViewState:
     """迎宾屏幕渲染所需的数据模型。"""
 
     shop_name: str = "欢迎光临"
-    status_badge: str = "AI 接待员在线"
-    welcome_text: str = "走近或点击下方按钮，开始语音咨询商品与活动。"
+    status_badge: str = "值守中"
+    welcome_text: str = "走近我，或拿起商品直接问价\n支持随时打断 · 轻触下方交谈"
     business_hours: str = "09:00 - 21:00"
     wifi_name: str = ""
     wifi_password: str = ""
@@ -79,14 +82,14 @@ def status_message_for_mode(mode: str, default_badge: str = "AI 接待员在线"
     """根据状态机模式返回主状态标签与副提示语（纯文本，无 Emoji）。"""
     upper = str(mode or "STANDBY").upper()
     if upper in ("HANDOFF_ACTIVE", "ACTIVE"):
-        return ("正在唤醒", "正在唤醒 AI 接待员...")
+        return ("接待中", "我在听，请讲...")
     if upper == "HANDOFF_STANDBY":
-        return ("会话结束", "正在返回待机画面...")
+        return ("暂离", "正在返回待机画面...")
     if upper == "ERROR_RECOVER":
         return ("服务异常", "网络/凭证异常，请扫码联系老板")
     if upper == "BOOT":
         return ("启动中", "系统初始化中，请稍候...")
-    return (default_badge or "AI 接待员在线", "")
+    return (default_badge or "值守中", "")
 
 
 def has_maix() -> bool:
@@ -99,7 +102,7 @@ def has_maix() -> bool:
 
 
 class BoardUI:
-    """基于 MaixPy image/display 的 640x480 迎宾待机屏渲染器。"""
+    """基于 MaixPy image/display 的 640x480 曜石黑暖金迎宾待机屏渲染器。"""
 
     def __init__(
         self,
@@ -134,7 +137,7 @@ class BoardUI:
             except Exception:
                 self._font_loaded = False
 
-    def _load_qr_image(self, qr_path: str) -> Any:
+    def _load_qr_image(self, qr_path: str, size: int = 176) -> Any:
         if self._maix_image is None or not qr_path:
             return None
         path = Path(qr_path)
@@ -147,7 +150,7 @@ class BoardUI:
             if self._qr_cache_path == str(path) and self._qr_cache_mtime == mtime:
                 return self._qr_cache_img
             qr_img = self._maix_image.load(str(path))
-            qr_img = qr_img.resize(220, 220)
+            qr_img = qr_img.resize(size, size)
             self._qr_cache_path = str(path)
             self._qr_cache_mtime = mtime
             self._qr_cache_img = qr_img
@@ -158,90 +161,233 @@ class BoardUI:
     def _color(self, r: int, g: int, b: int) -> Any:
         return self._maix_image.Color.from_rgb(r, g, b)
 
+    def _draw_circle_safe(
+        self,
+        canvas: Any,
+        cx: int,
+        cy: int,
+        radius: int,
+        color: Any,
+        thickness: int = 1,
+    ) -> None:
+        """安全调用 draw_circle，若固件参数签名差异则静默回退到 draw_rect。"""
+        draw_circle = getattr(canvas, "draw_circle", None)
+        if callable(draw_circle):
+            try:
+                draw_circle(cx, cy, radius, color=color, thickness=thickness)
+                return
+            except Exception:
+                pass
+        canvas.draw_rect(
+            cx - radius,
+            cy - radius,
+            radius * 2,
+            radius * 2,
+            color=color,
+            thickness=thickness,
+        )
+
+    def _draw_line_safe(
+        self,
+        canvas: Any,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        color: Any,
+        thickness: int = 1,
+    ) -> None:
+        """安全绘制分隔线。"""
+        draw_line = getattr(canvas, "draw_line", None)
+        if callable(draw_line):
+            try:
+                draw_line(x1, y1, x2, y2, color=color, thickness=thickness)
+                return
+            except Exception:
+                pass
+        canvas.draw_rect(x1, y1, max(1, x2 - x1), max(1, thickness), color=color, thickness=-1)
+
+    def _draw_ai_halo(
+        self,
+        canvas: Any,
+        cx: int,
+        cy: int,
+        outer_color: Any,
+        inner_color: Any,
+        bar_main: Any,
+        bar_bright: Any,
+        fill_bg: Any,
+    ) -> None:
+        """绘制 AI 接待员声波光环（双同心圆环 + 5 根竖向声波柱）。"""
+        self._draw_circle_safe(canvas, cx, cy, 42, color=outer_color, thickness=1)
+        self._draw_circle_safe(canvas, cx, cy, 31, color=fill_bg, thickness=-1)
+        self._draw_circle_safe(canvas, cx, cy, 31, color=inner_color, thickness=2)
+
+        # 5 根居中声波柱（高度对称起伏）
+        heights = (12, 22, 30, 20, 12)
+        bar_w = 3
+        gap = 5
+        total_w = len(heights) * bar_w + (len(heights) - 1) * gap
+        start_x = cx - total_w // 2
+        for idx, h in enumerate(heights):
+            bx = start_x + idx * (bar_w + gap)
+            by = cy - h // 2
+            color = bar_bright if idx == 2 else bar_main
+            canvas.draw_rect(bx, by, bar_w, h, color=color, thickness=-1)
+
     def render(self, view: BoardViewState) -> Any:
         """渲染一帧 640x480 图像；无 maix 环境时返回 None。"""
         if self._maix_image is None:
             return None
 
-        img_mod = self._maix_image
-        canvas = img_mod.Image(self.width, self.height)
+        canvas = self._maix_image.Image(self.width, self.height)
 
-        bg = self._color(18, 24, 38)
-        card_bg = self._color(30, 41, 59)
-        accent = self._color(37, 99, 235)
-        accent_warn = self._color(217, 119, 6)
-        accent_err = self._color(220, 38, 38)
-        accent_ok = self._color(22, 163, 74)
-        text_main = self._color(248, 250, 252)
-        text_muted = self._color(148, 163, 184)
-        bar_bg = self._color(15, 23, 42)
-        btn_exit_bg = self._color(51, 65, 85)
+        # 曜石黑 + 暖香槟金 + 象牙白 配色表
+        bg = self._color(15, 16, 18)              # #0F1012 曜石黑
+        card_bg = self._color(23, 24, 28)         # #17181C 抬升卡片
+        line_dim = self._color(34, 36, 42)        # 顶/底细分隔线
+        border_card = self._color(40, 42, 49)     # 卡片细描边
+        gold = self._color(212, 175, 110)         # #D4AF6E 暖香槟金
+        gold_bright = self._color(230, 203, 151)  # 柔和亮金
+        teal = self._color(78, 197, 162)          # 唤醒态青绿
+        err_red = self._color(224, 108, 108)      # 异常态克制暗红
+        ivory = self._color(245, 243, 238)        # #F5F3EE 象牙白
+        muted = self._color(157, 161, 172)        # 次要文字
+        subtle = self._color(115, 120, 130)       # 眉标/辅助文字
+        dark_text = self._color(18, 19, 22)       # 金底深黑字
+        btn_dim_bg = self._color(40, 42, 49)      # 非待机按钮底色
+        qr_mat = self._color(250, 249, 246)       # 二维码白色垫底
 
-        canvas.draw_rect(0, 0, self.width, self.height, color=bg, thickness=-1)
-
-        badge_text, mode_notice = status_message_for_mode(view.mode, view.status_badge)
         upper_mode = str(view.mode or "STANDBY").upper()
         if upper_mode == "ERROR_RECOVER":
-            badge_color = accent_err
+            accent = err_red
+            accent_soft = err_red
+            pill_label = "异常"
+            role_tag = "需要协助"
+            hero_title = "请扫码联系店长"
+            default_sub = "网络或凭证暂不可用\n请扫码联系店长协助处理"
         elif upper_mode in ("HANDOFF_ACTIVE", "ACTIVE"):
-            badge_color = accent_warn
+            accent = teal
+            accent_soft = teal
+            pill_label = "接待中"
+            role_tag = "正在倾听"
+            hero_title = "我在听，请讲..."
+            default_sub = "正在为您唤醒 AI 接待员\n请直接说出您的问题"
+        elif upper_mode == "HANDOFF_STANDBY":
+            accent = muted
+            accent_soft = muted
+            pill_label = "暂离"
+            role_tag = "会话结束"
+            hero_title = "欢迎下次光临"
+            default_sub = "正在返回待机画面\n感谢您的咨询"
+        elif upper_mode == "BOOT":
+            accent = gold
+            accent_soft = gold_bright
+            pill_label = "启动中"
+            role_tag = "系统初始化"
+            hero_title = "正在准备服务"
+            default_sub = "请稍候片刻\n完成后即可语音咨询"
         else:
-            badge_color = accent_ok
+            accent = gold
+            accent_soft = gold_bright
+            pill_label = "值守中"
+            role_tag = "智能导购在线"
+            hero_title = "你好，想了解哪款？"
+            default_sub = view.welcome_text or "走近我，或拿起商品直接问价\n支持随时打断 · 轻触下方交谈"
 
-        # 左侧主卡片：店名、状态标签、引导语、触控按钮
-        canvas.draw_rect(20, 20, 336, 396, color=card_bg, thickness=-1)
+        # 1. 背景
+        canvas.draw_rect(0, 0, self.width, self.height, color=bg, thickness=-1)
 
-        # 状态标签
-        canvas.draw_rect(36, 38, 188, 36, color=badge_color, thickness=-1)
-        canvas.draw_string(48, 44, badge_text[:10], color=text_main, scale=1.0)
+        # 2. 极简顶部眉标栏 (y=0..56)
+        self._draw_circle_safe(canvas, 34, 28, 4, color=accent, thickness=-1)
+        canvas.draw_string(48, 16, (view.shop_name or "欢迎光临")[:10], color=ivory, scale=0.95)
+        canvas.draw_string(230, 20, "AI CONCIERGE", color=subtle, scale=0.65)
 
-        # 店名标题
-        canvas.draw_string(36, 94, (view.shop_name or "欢迎光临")[:12], color=text_main, scale=1.6)
+        # 右侧细边框状态胶囊
+        px, py, pw, ph = 526, 14, 86, 28
+        canvas.draw_rect(px, py, pw, ph, color=accent, thickness=1)
+        canvas.draw_string(px + 18, py + 5, pill_label[:6], color=accent_soft, scale=0.72)
+        self._draw_line_safe(canvas, 0, 56, self.width, 56, color=line_dim, thickness=1)
 
-        # 引导语或状态提示语
-        display_text = view.notice_text or mode_notice or view.welcome_text
-        lines = wrap_text(display_text, max_chars=14, max_lines=4)
-        y_cursor = 166
-        for line in lines:
-            canvas.draw_string(36, y_cursor, line, color=text_muted, scale=1.0)
-            y_cursor += 34
+        # 3. 左侧主舞台 (x=28..370)
+        # AI 声波光环
+        self._draw_ai_halo(
+            canvas,
+            cx=72,
+            cy=136,
+            outer_color=border_card,
+            inner_color=accent,
+            bar_main=accent,
+            bar_bright=accent_soft,
+            fill_bg=card_bg,
+        )
 
-        # 「点击咨询」主触控按钮
+        # 状态角色词与主问候标题
+        canvas.draw_string(130, 102, role_tag[:10], color=accent, scale=0.72)
+        canvas.draw_string(130, 130, hero_title[:12], color=ivory, scale=1.08)
+
+        # 细强调短线 + 副文案
+        canvas.draw_rect(28, 212, 36, 2, color=accent, thickness=-1)
+        sub_source = view.notice_text or default_sub
+        sub_lines = wrap_text(sub_source, max_chars=18, max_lines=3)
+        y_cursor = 228
+        for line in sub_lines:
+            canvas.draw_string(28, y_cursor, line, color=muted, scale=0.82)
+            y_cursor += 30
+
+        # 主 CTA 按钮：HITBOX_CONSULT = (28, 344, 370, 408)
         bx1, by1, bx2, by2 = HITBOX_CONSULT
-        btn_color = accent if upper_mode == "STANDBY" else btn_exit_bg
-        canvas.draw_rect(bx1, by1, bx2 - bx1, by2 - by1, color=btn_color, thickness=-1)
-        btn_label = "点击咨询" if upper_mode == "STANDBY" else "请稍候"
-        canvas.draw_string(bx1 + 94, by1 + 28, btn_label, color=text_main, scale=1.3)
-
-        # 右侧卡片：二维码或营业时间/Wi-Fi 信息（卡片区域 x=372..620, y=20..416）
-        canvas.draw_rect(372, 20, 248, 396, color=card_bg, thickness=-1)
-        qr_img = self._load_qr_image(view.qr_path)
-        if qr_img is not None:
-            canvas.draw_string(424, 38, "扫码联系老板", color=text_main, scale=1.1)
-            # 220x220 二维码在右侧 248px 宽卡片内水平居中 (372 + (248 - 220) // 2 = 386)
-            canvas.draw_image(386, 82, qr_img)
-            canvas.draw_string(390, 320, f"营业: {view.business_hours[:14]}", color=text_muted, scale=0.9)
-            if view.wifi_name:
-                canvas.draw_string(390, 356, f"WiFi: {view.wifi_name[:12]}", color=text_muted, scale=0.9)
+        if upper_mode == "STANDBY":
+            canvas.draw_rect(bx1, by1, bx2 - bx1, by2 - by1, color=gold, thickness=-1)
+            canvas.draw_string(bx1 + 26, by1 + 19, "开始语音咨询", color=dark_text, scale=0.98)
+            canvas.draw_string(bx2 - 80, by1 + 22, "轻触 >", color=dark_text, scale=0.78)
         else:
-            canvas.draw_string(404, 48, "门店信息", color=text_main, scale=1.3)
-            canvas.draw_string(396, 118, "营业时间", color=text_muted, scale=0.95)
-            canvas.draw_string(396, 152, (view.business_hours or "09:00 - 21:00")[:14], color=text_main, scale=1.0)
-            canvas.draw_string(396, 218, "门店 Wi-Fi", color=text_muted, scale=0.95)
-            wifi_line = view.wifi_name[:14] if view.wifi_name else "未设置"
-            canvas.draw_string(396, 252, wifi_line, color=text_main, scale=1.0)
-            if view.wifi_password:
-                canvas.draw_string(396, 290, f"密码: {view.wifi_password[:12]}", color=text_muted, scale=0.9)
-            canvas.draw_string(396, 348, "可在后台上传二维码", color=text_muted, scale=0.85)
+            canvas.draw_rect(bx1, by1, bx2 - bx1, by2 - by1, color=btn_dim_bg, thickness=-1)
+            canvas.draw_rect(bx1, by1, bx2 - bx1, by2 - by1, color=border_card, thickness=1)
+            busy_label = "请稍候..." if upper_mode != "ERROR_RECOVER" else "扫码联系店长"
+            canvas.draw_string(bx1 + 26, by1 + 19, busy_label, color=muted, scale=0.95)
 
-        # 底部状态栏
-        canvas.draw_rect(0, 428, self.width, 52, color=bar_bg, thickness=-1)
-        canvas.draw_string(20, 442, f"IP: {view.ip_address}", color=text_muted, scale=0.9)
-        canvas.draw_string(280, 442, f"今日接待: {view.today_visitors}", color=text_muted, scale=0.9)
+        # 4. 右侧服务卡 (x=392..612, y=72..410, 1px 描边)
+        cx1, cy1, cw, ch = 392, 72, 220, 338
+        canvas.draw_rect(cx1, cy1, cw, ch, color=card_bg, thickness=-1)
+        canvas.draw_rect(cx1, cy1, cw, ch, color=border_card, thickness=1)
+
+        qr_img = self._load_qr_image(view.qr_path, size=176)
+        if qr_img is not None:
+            canvas.draw_string(cx1 + 42, cy1 + 14, "扫码联系店长", color=ivory, scale=0.86)
+            # 白色垫底区域 (192x192) 居中于 220px 宽卡片 -> x=392+14=406
+            mat_x, mat_y, mat_s = cx1 + 14, cy1 + 48, 192
+            canvas.draw_rect(mat_x, mat_y, mat_s, mat_s, color=qr_mat, thickness=-1)
+            # 二维码 (176x176) 在垫底内四周留 8px 白边方便扫码
+            canvas.draw_image(mat_x + 8, mat_y + 8, qr_img)
+            self._draw_line_safe(canvas, cx1 + 16, cy1 + 256, cx1 + cw - 16, cy1 + 256, color=line_dim, thickness=1)
+            canvas.draw_string(cx1 + 18, cy1 + 268, f"营业  {(view.business_hours or '09:00-21:00')[:13]}", color=muted, scale=0.72)
+            if view.wifi_name:
+                canvas.draw_string(cx1 + 18, cy1 + 298, f"WiFi  {view.wifi_name[:12]}", color=gold_bright, scale=0.72)
+            else:
+                canvas.draw_string(cx1 + 18, cy1 + 298, "留资 / 定制 / 售后", color=subtle, scale=0.70)
+        else:
+            canvas.draw_string(cx1 + 20, cy1 + 22, "STORE INFO", color=gold, scale=0.68)
+            canvas.draw_string(cx1 + 20, cy1 + 48, "门店信息", color=ivory, scale=1.02)
+            self._draw_line_safe(canvas, cx1 + 20, cy1 + 92, cx1 + cw - 20, cy1 + 92, color=line_dim, thickness=1)
+            canvas.draw_string(cx1 + 20, cy1 + 112, "营业时间", color=subtle, scale=0.72)
+            canvas.draw_string(cx1 + 20, cy1 + 138, (view.business_hours or "09:00 - 21:00")[:14], color=ivory, scale=0.84)
+            canvas.draw_string(cx1 + 20, cy1 + 190, "客用 Wi-Fi", color=subtle, scale=0.72)
+            wifi_line = view.wifi_name[:14] if view.wifi_name else "未设置"
+            canvas.draw_string(cx1 + 20, cy1 + 216, wifi_line, color=gold_bright, scale=0.84)
+            if view.wifi_password:
+                canvas.draw_string(cx1 + 20, cy1 + 248, f"密码  {view.wifi_password[:12]}", color=muted, scale=0.72)
+            self._draw_line_safe(canvas, cx1 + 20, cy1 + 286, cx1 + cw - 20, cy1 + 286, color=line_dim, thickness=1)
+            canvas.draw_string(cx1 + 20, cy1 + 298, "后台可上传店长二维码", color=subtle, scale=0.66)
+
+        # 5. 极简底栏 (y=434..480)
+        self._draw_line_safe(canvas, 0, 434, self.width, 434, color=line_dim, thickness=1)
+        footer_text = f"{view.ip_address}  |  今日已接待 {view.today_visitors} 位"
+        canvas.draw_string(28, 448, footer_text, color=subtle, scale=0.72)
 
         ex1, ey1, ex2, ey2 = HITBOX_EXIT
-        canvas.draw_rect(ex1, ey1, ex2 - ex1, ey2 - ey1, color=btn_exit_bg, thickness=-1)
-        canvas.draw_string(ex1 + 22, ey1 + 8, "退出", color=text_main, scale=0.95)
+        canvas.draw_rect(ex1, ey1, ex2 - ex1, ey2 - ey1, color=border_card, thickness=1)
+        canvas.draw_string(ex1 + 20, ey1 + 6, "退出", color=muted, scale=0.72)
 
         return canvas
 
