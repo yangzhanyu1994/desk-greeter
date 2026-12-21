@@ -35,6 +35,8 @@ ssh root@<CAM_IP> "bash /tmp/preflight.sh"
 
 ```bash
 ./deploy.sh root@<CAM_IP>
+# 如需把电脑端预导入的 Aqara 735 款产品知识库与离线图片一并同步上板：
+./deploy.sh --with-data root@<CAM_IP>
 ```
 
 - [ ] 脚本执行无报错，完成 `sync` 与 `python3 /maixapp/apps/gen_app_info.py`。

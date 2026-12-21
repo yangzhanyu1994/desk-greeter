@@ -121,10 +121,12 @@ class BoardUI:
         font_path: str = DEFAULT_FONT_PATH,
         width: int = SCREEN_WIDTH,
         height: int = SCREEN_HEIGHT,
+        data_dir: Optional[str | Path] = None,
     ) -> None:
         self.width = width
         self.height = height
         self.font_path = font_path
+        self.data_dir = Path(data_dir) if data_dir is not None else Path("data")
         self._maix_image: Any = None
         self._font_loaded = False
         self._qr_cache_path: Optional[str] = None
@@ -183,12 +185,46 @@ class BoardUI:
         except Exception:
             return None
 
+    def _resolve_item_image_path(self, image_path: str) -> Optional[Path]:
+        """解析商品图片路径（兼容绝对路径与便携相对路径，防路径穿越）。"""
+        raw = str(image_path or "").strip()
+        if not raw:
+            return None
+        candidate = Path(raw)
+        if candidate.is_absolute():
+            return candidate if candidate.is_file() else None
+
+        # 拒绝包含 .. 越级的相对路径
+        if ".." in candidate.parts:
+            return None
+
+        data_root = self.data_dir.resolve()
+        search_paths = (
+            candidate,
+            self.data_dir / candidate,
+            self.data_dir / "catalog_images" / candidate.name,
+        )
+        for p in search_paths:
+            try:
+                resolved = p.resolve()
+                # 相对 data_dir 解析时校验未逃逸数据目录（第一项保留 CWD 兼容）
+                if p is not candidate:
+                    try:
+                        resolved.relative_to(data_root)
+                    except ValueError:
+                        continue
+                if resolved.is_file():
+                    return resolved
+            except OSError:
+                continue
+        return None
+
     def _load_item_image(self, image_path: str, size: int = 176) -> Any:
         """加载并缓存商品入库照片（缩放至 176x176），失败安全返回 None。"""
         if self._maix_image is None or not image_path:
             return None
-        path = Path(image_path)
-        if not path.is_file():
+        path = self._resolve_item_image_path(image_path)
+        if path is None:
             self._item_cache_path = None
             self._item_cache_img = None
             return None

@@ -264,7 +264,7 @@ class DeskGreeterApp:
         self._detector: Any = None
         self._disp: Any = None
         self._ts: Any = None
-        self._ui = BoardUI()
+        self._ui = BoardUI(data_dir=self.data_dir)
 
         self.o5_config_path = args.o5_config or (
             str(self.data_dir / "o5_config.preview.json")

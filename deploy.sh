@@ -19,6 +19,7 @@ show_usage() {
 选项:
   -h, --help      显示本帮助信息
   --dir <PATH>    自定义目标目录（默认 /maixapp/apps/desk_greeter）
+  --with-data     一并同步本地 data/greeter.db 与 data/catalog_images/（默认关闭，保护板上现有数据）
 
 环境变量:
   CAM_HOST        目标设备地址（如 root@192.168.1.50）
@@ -26,12 +27,17 @@ EOF
 }
 
 TARGET_HOST="${CAM_HOST:-}"
+WITH_DATA=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
       show_usage
       exit 0
+      ;;
+    --with-data)
+      WITH_DATA=1
+      shift
       ;;
     --dir)
       if [[ $# -lt 2 ]]; then
@@ -92,10 +98,38 @@ if [[ -f "${SCRIPT_DIR}/tools/preflight.sh" ]]; then
   PACK_ITEMS+=("tools/preflight.sh")
 fi
 
+# 可选一并同步离线知识库与商品图片（不打包 WAL/SHM 临时文件）
+if [[ "${WITH_DATA}" -eq 1 ]]; then
+  if [[ ! -f "${SCRIPT_DIR}/data/greeter.db" ]]; then
+    echo "错误: 已指定 --with-data，但未找到 ${SCRIPT_DIR}/data/greeter.db" >&2
+    exit 1
+  fi
+  if [[ -f "${SCRIPT_DIR}/data/greeter.db-wal" || -f "${SCRIPT_DIR}/data/greeter.db-shm" ]]; then
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "${SCRIPT_DIR}/data/greeter.db" <<'PY' || true
+import sqlite3, sys
+try:
+    conn = sqlite3.connect(sys.argv[1], timeout=3.0)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+except Exception:
+    pass
+PY
+    else
+      echo "提示: 检测到 data/greeter.db-wal/-shm，建议先停止本地 run_local.py 后再部署。" >&2
+    fi
+  fi
+  PACK_ITEMS+=("data/greeter.db")
+  if [[ -d "${SCRIPT_DIR}/data/catalog_images" ]]; then
+    PACK_ITEMS+=("data/catalog_images")
+  fi
+  echo "已启用 --with-data：将一并同步 data/greeter.db 与 data/catalog_images/（不含 *.db-wal/*.db-shm）"
+fi
+
 echo "部署目标: ${TARGET_HOST}:${APP_DIR}"
 
 # 单次 SSH 连接打包上传、停止旧进程、解压、落盘并刷新桌面（仅需输一次密码）
-COPYFILE_DISABLE=1 tar -C "${SCRIPT_DIR}" -czf - "${PACK_ITEMS[@]}" | ssh "${TARGET_HOST}" "
+COPYFILE_DISABLE=1 tar -C "${SCRIPT_DIR}" --exclude='*.db-wal' --exclude='*.db-shm' -czf - "${PACK_ITEMS[@]}" | ssh "${TARGET_HOST}" "
   set -e
   if command -v pkill >/dev/null 2>&1; then
     pkill -TERM -f '${APP_DIR}/main.py' 2>/dev/null || true

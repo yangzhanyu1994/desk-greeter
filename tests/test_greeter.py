@@ -786,8 +786,12 @@ class TestWebServerE2E(unittest.TestCase):
         self.assertTrue(qa_res["saved"])
         self.assertEqual(qa_res["item"]["price"], "10元")
         qa_id = qa_res["id"]
-        saved_img_path = Path(qa_res["item"]["image_path"])
+        rel_img_path = qa_res["item"]["image_path"]
+        self.assertEqual(rel_img_path, f"catalog_images/item_{qa_id}.png")
+        saved_img_path = self.ctx.resolve_catalog_image_path(rel_img_path)
+        self.assertIsNotNone(saved_img_path)
         self.assertTrue(saved_img_path.is_file())
+        self.assertIsNone(self.ctx.resolve_catalog_image_path("../../etc/passwd"))
         self.assertEqual(qa_res["item"]["image_url"], f"/api/catalog/image/{qa_id}")
 
         # 校验图片读取接口与非数字 ID 400
@@ -1038,8 +1042,9 @@ class TestBoardAndBusyLock(unittest.TestCase):
         self.assertEqual(view.matched_item_price, "10元")
         self.assertEqual(view.anim_phase, 2)
         self.assertAlmostEqual(view.presence_progress, 0.6)
-        ui = board_ui.BoardUI()
+        ui = board_ui.BoardUI(data_dir="/tmp")
         self.assertIsNone(ui._load_item_image(view.matched_item_image_path))
+        self.assertIsNone(ui._resolve_item_image_path("../../etc/passwd"))
 
     def test_busy_lock_acquire_and_safe_release(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

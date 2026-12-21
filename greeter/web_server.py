@@ -1779,25 +1779,37 @@ class WebAppContext:
                 return None
             return dict(self._last_matched_item)
 
-    def save_catalog_image(self, item_id: int, image_base64: str) -> str:
-        """校验并原子保存商品入库照片至 catalog_images_dir，返回绝对路径字符串。"""
-        img_bytes, ext = _extract_catalog_image_bytes(image_base64)
-        self.catalog_images_dir.mkdir(parents=True, exist_ok=True)
-        target_path = self.catalog_images_dir / f"item_{int(item_id)}.{ext}"
-        _atomic_write_bytes(target_path, img_bytes)
-        return str(target_path.resolve())
-
-    def delete_catalog_image_safely(self, image_path: str) -> bool:
-        """仅当 image_path 位于 catalog_images_dir 内时安全删除图片文件。"""
+    def resolve_catalog_image_path(self, image_path: str) -> Optional[Path]:
+        """安全解析商品图片路径，向后兼容旧绝对路径与新便携相对路径。"""
         raw = str(image_path or "").strip()
         if not raw:
-            return False
-        target = Path(raw)
-        if not _is_path_within_dir(target, self.catalog_images_dir):
+            return None
+        candidate = Path(raw)
+        if candidate.is_absolute():
+            return candidate.resolve() if _is_path_within_dir(candidate, self.catalog_images_dir) else None
+        # 拒绝包含 .. 的相对路径，统一按文件名映射到 catalog_images_dir
+        if ".." in candidate.parts or not candidate.name:
+            return None
+        target = self.catalog_images_dir / candidate.name
+        return target.resolve() if _is_path_within_dir(target, self.catalog_images_dir) else None
+
+    def save_catalog_image(self, item_id: int, image_base64: str) -> str:
+        """校验并原子保存商品入库照片至 catalog_images_dir，返回便携相对路径。"""
+        img_bytes, ext = _extract_catalog_image_bytes(image_base64)
+        self.catalog_images_dir.mkdir(parents=True, exist_ok=True)
+        filename = f"item_{int(item_id)}.{ext}"
+        target_path = self.catalog_images_dir / filename
+        _atomic_write_bytes(target_path, img_bytes)
+        return f"catalog_images/{filename}"
+
+    def delete_catalog_image_safely(self, image_path: str) -> bool:
+        """仅当 image_path 可安全解析到 catalog_images_dir 内时删除图片文件。"""
+        resolved = self.resolve_catalog_image_path(image_path)
+        if resolved is None:
             return False
         try:
-            if target.is_file():
-                target.unlink()
+            if resolved.is_file():
+                resolved.unlink()
                 return True
         except OSError:
             return False
@@ -2181,8 +2193,8 @@ def _make_handler_class(ctx: WebAppContext):
                     if not img_path_str:
                         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "商品未保存图片"})
                         return
-                    img_path = Path(img_path_str)
-                    if not _is_path_within_dir(img_path, ctx.catalog_images_dir) or not img_path.is_file():
+                    img_path = ctx.resolve_catalog_image_path(img_path_str)
+                    if img_path is None or not img_path.is_file():
                         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "商品图片文件不存在"})
                         return
                     mime = _MIME_BY_EXT.get(img_path.suffix.lower(), "application/octet-stream")
