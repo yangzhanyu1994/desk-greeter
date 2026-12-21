@@ -447,6 +447,38 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 
   <!-- 商品与 OCR -->
   <section id="tab-catalog" class="panel">
+    <!-- 拍照说价 · 一键入库 -->
+    <div class="card">
+      <h2>拍照说价 · 一键入库</h2>
+      <div class="row-2">
+        <div class="field">
+          <label for="quickAddFile">对着商品拍照或选择图片</label>
+          <input id="quickAddFile" type="file" accept="image/*" capture="environment">
+          <div id="quickAddPreview" class="qr-preview" style="width:120px;height:120px;margin-top:8px;">暂无商品图片</div>
+        </div>
+        <div>
+          <div class="field">
+            <label for="quickAddNote">口语备注（价格 / 库存 / 卖点）</label>
+            <textarea id="quickAddNote" placeholder="例如：这个卖10元，只剩几个"></textarea>
+            <div class="actions" style="margin-top:6px;">
+              <button type="button" class="btn" id="btnVoiceNote">语音输入</button>
+            </div>
+            <div class="hint" id="voiceHint">点击语音输入说出价格与备注，不支持的浏览器可直接使用输入法语音。</div>
+          </div>
+          <div class="field">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input id="quickAddAutoSave" type="checkbox" checked>
+              识别后直接入库
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="btnQuickAdd">识别并入库</button>
+      </div>
+      <div class="hint" id="quickAddHint">拍照后会由视觉模型自动提取外观关键词（颜色/形状/材质/包装），便于后续举物问价命中。</div>
+    </div>
+
     <div class="card">
       <h2>拍照上传价目表 OCR 建库</h2>
       <div class="row-2">
@@ -1023,6 +1055,112 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         .catch(function(e) { showToast(e.message, 'err'); });
     });
 
+    // 拍照说价 · 一键入库
+    var quickFileInput = $('quickAddFile');
+    if (quickFileInput) {
+      quickFileInput.addEventListener('change', function() {
+        var f = this.files[0];
+        var box = $('quickAddPreview');
+        if (!f) {
+          box.textContent = '暂无商品图片';
+          return;
+        }
+        fileToDataUrl(f).then(function(url) {
+          box.innerHTML = '<img src="' + url + '" alt="商品预览">';
+        }).catch(function() {
+          box.textContent = '预览失败';
+        });
+      });
+    }
+
+    var voiceBtn = $('btnVoiceNote');
+    if (voiceBtn) {
+      voiceBtn.addEventListener('click', function() {
+        var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) {
+          $('voiceHint').textContent = '当前浏览器不支持原生语音识别，请点击输入框后使用手机输入法语音输入。';
+          showToast('请使用输入法语音输入');
+          return;
+        }
+        var recog = new SR();
+        recog.lang = 'zh-CN';
+        recog.interimResults = false;
+        recog.maxAlternatives = 1;
+        voiceBtn.disabled = true;
+        voiceBtn.textContent = '正在聆听...';
+        $('voiceHint').textContent = '请说出商品名称、价格或库存状态...';
+        recog.onresult = function(ev) {
+          var text = (ev.results && ev.results[0] && ev.results[0][0]) ? ev.results[0][0].transcript : '';
+          if (text) {
+            var old = $('quickAddNote').value.trim();
+            $('quickAddNote').value = old ? (old + ' ' + text) : text;
+            $('voiceHint').textContent = '已识别语音：' + text;
+          }
+        };
+        recog.onerror = function(ev) {
+          $('voiceHint').textContent = '语音识别未成功：' + (ev.error || '未知错误');
+        };
+        recog.onend = function() {
+          voiceBtn.disabled = false;
+          voiceBtn.textContent = '语音输入';
+        };
+        try {
+          recog.start();
+        } catch (err) {
+          voiceBtn.disabled = false;
+          voiceBtn.textContent = '语音输入';
+          $('voiceHint').textContent = '无法启动语音识别：' + err.message;
+        }
+      });
+    }
+
+    var quickAddBtn = $('btnQuickAdd');
+    if (quickAddBtn) {
+      quickAddBtn.addEventListener('click', function() {
+        var f = $('quickAddFile').files[0];
+        if (!f) { showToast('请先拍摄或选择商品图片', 'err'); return; }
+        var note = $('quickAddNote').value.trim();
+        var autoSave = $('quickAddAutoSave').checked;
+        quickAddBtn.disabled = true;
+        $('quickAddHint').textContent = '正在识别商品外观并结合口语备注...';
+        fileToDataUrl(f).then(function(dataUrl) {
+          return apiJson('/api/catalog/quick_add', {
+            method: 'POST',
+            body: JSON.stringify({
+              image_base64: dataUrl,
+              note: note,
+              model: $('ocrModel').value,
+              auto_save: autoSave
+            })
+          });
+        }).then(function(res) {
+          var it = res.item || {};
+          if (res.saved) {
+            var okMsg = '已入库：' + (it.name || '新商品') + '（' + (it.price || '待确认') + '）';
+            $('quickAddHint').textContent = okMsg + '。外观关键词：' + (it.aliases || '');
+            showToast(okMsg, 'ok');
+            $('quickAddNote').value = '';
+            loadState();
+          } else {
+            $('itemId').value = '';
+            $('itemName').value = it.name || '';
+            $('itemAliases').value = it.aliases || '';
+            $('itemCategory').value = it.category || '通用';
+            $('itemPrice').value = it.price || '待确认';
+            $('itemStock').value = it.stock_status || '在售';
+            $('itemHighlights').value = it.highlights || '';
+            $('quickAddHint').textContent = '已识别到商品信息，已填入下方表单供确认后保存。';
+            showToast('识别完成，请确认后保存');
+          }
+        }).catch(function(e) {
+          $('quickAddHint').textContent = '识别失败：' + e.message;
+          showToast(e.message, 'err');
+        }).finally(function() {
+          quickAddBtn.disabled = false;
+        });
+      });
+    }
+
     $('btnRunOcr').addEventListener('click', function() {
       var f = $('ocrFileInput').files[0];
       if (!f) { showToast('请先选择价目表图片', 'err'); return; }
@@ -1542,6 +1680,63 @@ def _make_handler_class(ctx: WebAppContext):
                         raise ValueError("商品名称 name 不能为空")
                     item_id = ctx.save_catalog_item(body)
                     self._send_json(HTTPStatus.OK, {"ok": True, "id": item_id})
+                    return
+
+                if path == "/api/catalog/quick_add":
+                    body = self._read_json(max_bytes=MAX_UPLOAD_BODY_BYTES)
+                    img_b64 = str(body.get("image_base64") or "")
+                    if not img_b64:
+                        raise ValueError("缺少 image_base64 图片数据")
+                    note = str(body.get("note") or "").strip()
+                    auto_save_raw = body.get("auto_save", True)
+                    if isinstance(auto_save_raw, bool):
+                        auto_save = auto_save_raw
+                    else:
+                        auto_save = str(auto_save_raw).strip().lower() not in ("0", "false", "no", "off")
+
+                    raw_settings = ctx.get_raw_settings()
+                    api_key = (
+                        str(body.get("api_key") or "").strip()
+                        or raw_settings.get("ocr_api_key")
+                        or ctx.ocr_api_key
+                        or os.environ.get("MODELBEST_API_KEY")
+                    )
+                    base_url = (
+                        str(body.get("base_url") or "").strip()
+                        or raw_settings.get("ocr_base_url")
+                        or ctx.ocr_base_url
+                        or os.environ.get("MODELBEST_BASE_URL")
+                    )
+                    model = str(body.get("model") or raw_settings.get("ocr_model") or "").strip() or None
+                    desc_res = ocr_importer.describe_product_from_image(
+                        image_base64=img_b64,
+                        note=note,
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=model,
+                    )
+                    if not desc_res.get("ok") or not desc_res.get("item"):
+                        self._send_json(HTTPStatus.BAD_REQUEST, desc_res)
+                        return
+
+                    item = dict(desc_res["item"])
+                    saved = False
+                    item_id: Optional[int] = None
+                    if auto_save:
+                        item_id = ctx.save_catalog_item(item)
+                        item["id"] = item_id
+                        saved = True
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "saved": saved,
+                            "id": item_id,
+                            "model": desc_res.get("model", ""),
+                            "item": item,
+                            "voice_note": desc_res.get("voice_note", {}),
+                        },
+                    )
                     return
 
                 if path == "/api/catalog/ocr_import":

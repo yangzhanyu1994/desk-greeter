@@ -42,6 +42,58 @@ SYSTEM_PROMPT = (
     "- highlights: 字符串，规格、卖点或备注，没有则填空字符串"
 )
 
+PRODUCT_VISION_PROMPT = (
+    "你是门店单件商品快速建档视觉助手。"
+    "请观察图片中主体商品的外观特征（品类、颜色、形状、材质、包装细节、明显标识），"
+    "并结合店主提供的口语备注，仅输出一个严格的 JSON 对象，不要添加任何解释文字或 Markdown。"
+    "对象必须包含以下字段：\n"
+    "- name: 字符串，简洁准确的商品名称（必填）\n"
+    "- aliases: 字符串，供客人举物或口语查询命中的外观关键词与常见简称，多个用逗号分隔"
+    "（例如：白色陶瓷杯,马克杯,手柄杯）\n"
+    "- category: 字符串，商品分类，如 饮品/零食/日用百货/数码配件/文创礼品/服务，无法判断则填 通用\n"
+    "- price: 字符串，标价（如 10元 / 22.5元）；若口语备注和图片均未说明价格请填 待确认，严禁编造\n"
+    "- stock_status: 字符串，只能是 在售、售罄、紧张、待确认 之一\n"
+    "- highlights: 字符串，包含颜色、材质、尺寸/形状、包装特征与备注卖点"
+)
+
+
+def parse_voice_note(note: str) -> Dict[str, str]:
+    """从店主口语备注中提取价格与可选库存状态（纯本地规则，作为模型兜底）。
+
+    示例：
+        "这个卖10元" -> {"price": "10元", "stock_status": ""}
+        "冰美式大杯22块5" -> {"price": "22.5元", "stock_status": ""}
+        "售罄了" -> {"price": "", "stock_status": "售罄"}
+        "只剩几个，卖15块" -> {"price": "15元", "stock_status": "紧张"}
+    """
+    text = str(note or "").strip()
+    if not text:
+        return {"price": "", "stock_status": ""}
+
+    price = ""
+    # 1. 匹配 "22块5" / "22元5" / "22块半" / "10元" / "19.9块"
+    m_yuan_jiao = re.search(r"(\d+)\s*[块元]\s*([0-9])\b", text)
+    m_half = re.search(r"(\d+)\s*[块元]\s*半", text)
+    m_std = re.search(r"(?:[¥￥]\s*(\d+(?:\.\d{1,2})?))|(?:(\d+(?:\.\d{1,2})?)\s*(?:元|块钱|块|RMB|rmb))", text)
+    if m_yuan_jiao:
+        price = f"{m_yuan_jiao.group(1)}.{m_yuan_jiao.group(2)}元"
+    elif m_half:
+        price = f"{m_half.group(1)}.5元"
+    elif m_std:
+        num_str = m_std.group(1) or m_std.group(2)
+        if num_str:
+            price = f"{num_str.rstrip('0').rstrip('.') if '.' in num_str else num_str}元"
+
+    stock_status = ""
+    if any(kw in text for kw in ("售罄", "卖完", "卖光", "缺货", "没货", "无货", "断货")):
+        stock_status = "售罄"
+    elif any(kw in text for kw in ("只剩", "紧张", "不多", "少量", "最后几", "最后一个", "快没")):
+        stock_status = "紧张"
+    elif any(kw in text for kw in ("在售", "有货", "现货", "充足", "正常卖", "新到")):
+        stock_status = "在售"
+
+    return {"price": price, "stock_status": stock_status}
+
 
 def _redact_secret(text: str, secret: str) -> str:
     """对错误文本中的 API Key 与常见 Bearer 凭证进行脱敏。"""
@@ -399,5 +451,209 @@ def import_catalog_from_image(
         "model": resolved_model,
         "items": items,
         "count": len(items),
+        "error": "",
+    }
+
+
+def _parse_single_product_response(raw_text: str) -> Dict[str, str]:
+    """解析单件商品视觉识别返回文本为规范化商品字典。"""
+    json_str = _strip_code_fences_and_preamble(raw_text)
+    try:
+        parsed = json.loads(json_str)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"商品识别 JSON 解析失败：{exc.msg}") from exc
+
+    candidate: Any = None
+    if isinstance(parsed, dict):
+        if isinstance(parsed.get("item"), dict):
+            candidate = parsed["item"]
+        elif isinstance(parsed.get("items"), list) and parsed["items"]:
+            candidate = parsed["items"][0]
+        else:
+            candidate = parsed
+    elif isinstance(parsed, list) and parsed:
+        candidate = parsed[0]
+
+    normalized = _normalize_item(candidate)
+    if normalized is None:
+        raise ValueError("未从商品识别结果中提取到有效的商品名称")
+    return normalized
+
+
+def _default_post_json(
+    endpoint: str,
+    request_body: Dict[str, Any],
+    headers: Dict[str, str],
+    timeout: int,
+) -> Tuple[int, str]:
+    """使用标准库 urllib 发送 JSON POST 请求。"""
+    data = json.dumps(request_body, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(endpoint, data=data, method="POST", headers=headers)
+    with urllib.request.urlopen(req, timeout=max(5, int(timeout))) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        status = getattr(resp, "status", 200)
+        return int(status), raw
+
+
+def describe_product_from_image(
+    image_base64: str,
+    note: str = "",
+    api_key: Optional[str] = None,
+    base_url: Optional[str] = DEFAULT_MAP_BASE_URL,
+    model: Optional[str] = DEFAULT_OCR_MODEL,
+    timeout: int = DEFAULT_TIMEOUT_SEC,
+    http_sender: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """识别单件无文字商品的外观特征，并结合店主口语备注输出单条标准商品。
+
+    Args:
+        image_base64: 商品图片 base64（可含 data URL 前缀）
+        note: 店主口语备注（如“这个卖10元”“售罄了”）
+        api_key: MAP API Key，留空则读取环境变量 MODELBEST_API_KEY
+        base_url: MAP OpenAI 兼容端点基地址
+        model: 视觉模型名，默认 MiniCPM-V-4.7
+        timeout: 请求超时秒数
+        http_sender: 可注入 HTTP 发送器，签名为 (url, body, headers, timeout) -> (status, text)
+
+    Returns:
+        成功: {"ok": True, "model": str, "item": dict, "voice_note": dict, "error": ""}
+        失败: {"ok": False, "model": str, "item": None, "voice_note": dict, "error": str}
+    """
+    resolved_key = (api_key or os.environ.get("MODELBEST_API_KEY") or "").strip()
+    resolved_url = (base_url or os.environ.get("MODELBEST_BASE_URL") or DEFAULT_MAP_BASE_URL).strip()
+    resolved_model = (model or os.environ.get("DESK_GREETER_OCR_MODEL") or DEFAULT_OCR_MODEL).strip()
+    voice_info = parse_voice_note(note)
+
+    if not resolved_key:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "item": None,
+            "voice_note": voice_info,
+            "error": "未配置 MODELBEST_API_KEY（请在环境变量或管理后台设置后重试）",
+        }
+
+    try:
+        mime, clean_b64 = validate_image_base64(image_base64)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "item": None,
+            "voice_note": voice_info,
+            "error": str(exc),
+        }
+
+    endpoint = _build_chat_endpoint(resolved_url)
+    user_text = (
+        f"请识别图片中的这件商品的外观特征（品类、颜色、形状、材质、包装细节），"
+        f"并结合店主口语备注生成单个 JSON 对象。\n店主口语备注：{note.strip() or '无'}"
+    )
+    request_body = {
+        "model": resolved_model,
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": PRODUCT_VISION_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": user_text},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{mime};base64,{clean_b64}"},
+                    },
+                ],
+            },
+        ],
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {resolved_key}",
+    }
+
+    sender = http_sender or _default_post_json
+    try:
+        sender_res = sender(endpoint, request_body, headers, max(5, int(timeout)))
+        if isinstance(sender_res, tuple) and len(sender_res) == 2:
+            status_code, resp_raw = int(sender_res[0]), str(sender_res[1])
+            if not (200 <= status_code < 300):
+                safe_detail = _redact_secret(resp_raw[:300], resolved_key)
+                return {
+                    "ok": False,
+                    "model": resolved_model,
+                    "item": None,
+                    "voice_note": voice_info,
+                    "error": f"商品识别 API HTTP {status_code} 错误：{safe_detail or '请检查模型名与 Key 权限'}",
+                }
+        else:
+            resp_raw = str(sender_res)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            detail = ""
+        safe_detail = _redact_secret(detail, resolved_key)
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "item": None,
+            "voice_note": voice_info,
+            "error": f"商品识别 API HTTP {exc.code} 错误：{safe_detail or '请检查模型名与 Key 权限'}",
+        }
+    except urllib.error.URLError as exc:
+        safe_reason = _redact_secret(str(exc.reason), resolved_key)
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "item": None,
+            "voice_note": voice_info,
+            "error": f"商品识别 API 网络请求失败：{safe_reason}",
+        }
+    except Exception as exc:
+        safe_msg = _redact_secret(str(exc), resolved_key)
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "item": None,
+            "voice_note": voice_info,
+            "error": f"商品识别 API 调用异常：{safe_msg}",
+        }
+
+    try:
+        payload = json.loads(resp_raw)
+        content = _extract_assistant_content(payload)
+        item = _parse_single_product_response(content)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "item": None,
+            "voice_note": voice_info,
+            "error": _redact_secret(str(exc), resolved_key),
+        }
+    except json.JSONDecodeError:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "item": None,
+            "voice_note": voice_info,
+            "error": "商品识别 API 返回体不是合法 JSON",
+        }
+
+    # 用本地口语解析结果兜底补齐价格与库存状态
+    if voice_info["price"] and (not item.get("price") or item["price"] == "待确认"):
+        item["price"] = voice_info["price"]
+    if voice_info["stock_status"] and (
+        voice_info["stock_status"] in ("售罄", "紧张")
+        or item.get("stock_status") == "待确认"
+    ):
+        item["stock_status"] = voice_info["stock_status"]
+
+    return {
+        "ok": True,
+        "model": resolved_model,
+        "item": item,
+        "voice_note": voice_info,
         "error": "",
     }

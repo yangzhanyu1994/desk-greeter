@@ -466,6 +466,52 @@ class TestOcrImporter(unittest.TestCase):
         self.assertNotIn(secret_key, res2["error"])
         self.assertIn("***", res2["error"])
 
+    def test_parse_voice_note(self) -> None:
+        v1 = ocr_importer.parse_voice_note("这个卖10元")
+        self.assertEqual(v1["price"], "10元")
+        self.assertEqual(v1["stock_status"], "")
+
+        v2 = ocr_importer.parse_voice_note("冰美式大杯22块5")
+        self.assertEqual(v2["price"], "22.5元")
+
+        v3 = ocr_importer.parse_voice_note("这个售罄了")
+        self.assertEqual(v3["stock_status"], "售罄")
+
+        v4 = ocr_importer.parse_voice_note("只剩几个，卖15块")
+        self.assertEqual(v4["price"], "15元")
+        self.assertEqual(v4["stock_status"], "紧张")
+
+    def test_describe_product_from_image(self) -> None:
+        b64 = base64.b64encode(MINIMAL_PNG_BYTES).decode("ascii")
+
+        def fake_sender(_url: str, _body: Dict[str, Any], _headers: Dict[str, str], _timeout: int) -> Tuple[int, str]:
+            content = (
+                "```json\n"
+                '{"name": "蓝色小猫发卡", "aliases": "蓝色发卡,小猫发夹,毛绒夹子", '
+                '"category": "饰品", "price": "待确认", "stock_status": "在售", '
+                '"highlights": "天蓝色绒布材质，立体猫耳造型"}\n'
+                "```"
+            )
+            return 200, json.dumps({"choices": [{"message": {"content": content}}]})
+
+        res = ocr_importer.describe_product_from_image(
+            image_base64=b64,
+            note="这个卖10元，只剩几个",
+            api_key="test-key-1234",
+            http_sender=fake_sender,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["item"]["name"], "蓝色小猫发卡")
+        # 模型返回 待确认 时应由 parse_voice_note 兜底补齐 10元 与 紧张
+        self.assertEqual(res["item"]["price"], "10元")
+        self.assertEqual(res["item"]["stock_status"], "紧张")
+
+        # 缺 Key 报错脱敏
+        with mock.patch.dict(os.environ, {"MODELBEST_API_KEY": ""}, clear=False):
+            err = ocr_importer.describe_product_from_image(image_base64=b64, note="10元", api_key="")
+        self.assertFalse(err["ok"])
+        self.assertIn("MODELBEST_API_KEY", err["error"])
+
 
 class TestWebServerE2E(unittest.TestCase):
     """web_server.py：真实 ThreadingHTTPServer 临时端口端到端 HTTP 测试。"""
@@ -649,6 +695,45 @@ class TestWebServerE2E(unittest.TestCase):
         )
         self.assertEqual(st, 400)
         self.assertFalse(json.loads(raw.decode("utf-8"))["ok"])
+
+        # 10. POST /api/catalog/quick_add 自动入库 + 外观词 lookup_catalog 命中 10元
+        fake_resp = {
+            "ok": True,
+            "model": "MiniCPM-V-4.7",
+            "item": {
+                "name": "白色陶瓷马克杯",
+                "aliases": "白杯子,陶瓷杯,圆耳马克杯",
+                "category": "日用",
+                "price": "10元",
+                "stock_status": "在售",
+                "highlights": "纯白釉面，圆弧手柄，哑光杯身",
+            },
+            "voice_note": {"price": "10元", "stock_status": ""},
+            "error": "",
+        }
+        with mock.patch.object(ocr_importer, "describe_product_from_image", return_value=fake_resp):
+            st, qa_res = self._json_post(
+                "/api/catalog/quick_add",
+                {"image_base64": b64_png, "note": "这个卖10元", "auto_save": True},
+            )
+        self.assertEqual(st, 200)
+        self.assertTrue(qa_res["ok"])
+        self.assertTrue(qa_res["saved"])
+        self.assertEqual(qa_res["item"]["price"], "10元")
+
+        st, lk_visual = self._json_post("/api/tools/lookup_catalog", {"query": "哑光杯身"})
+        self.assertEqual(st, 200)
+        self.assertEqual(lk_visual["count"], 1)
+        self.assertEqual(lk_visual["items"][0]["price"], "10元")
+
+        with mock.patch.object(ocr_importer, "describe_product_from_image", return_value=fake_resp):
+            st, qa_preview = self._json_post(
+                "/api/catalog/quick_add",
+                {"image_base64": b64_png, "note": "这个卖10元", "auto_save": False},
+            )
+        self.assertEqual(st, 200)
+        self.assertTrue(qa_preview["ok"])
+        self.assertFalse(qa_preview["saved"])
 
 
 class TestGuardLogic(unittest.TestCase):
