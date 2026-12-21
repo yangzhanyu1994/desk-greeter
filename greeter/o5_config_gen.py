@@ -1,0 +1,501 @@
+"""DeskGreeter O5 配置文件安全合成与原子同步模块。
+
+核心原则：
+1. 保留现有 /root/o5_config.json 中的 apiKey 等鉴权字段，绝不破坏；
+2. 基于官方 config.example.json（缺失时回退内置安全最小模板）合成目标配置；
+3. 注入 foreground、audio.outputVolume、5 个 HTTP 工具 schema 并预留 AgentHand MCP 字段；
+4. 原子写入（同目录临时文件 + flush + fsync + os.replace）；
+5. ACTIVE 态下通过 safe_sync 延迟落盘，仅标记 pending_sync。
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+DEFAULT_TARGET_PATH = "/root/o5_config.json"
+DEFAULT_EXAMPLE_PATH = "/maixapp/modelbest/current/apps/map_omni_cam2/config.example.json"
+DEFAULT_TOOLS_BASE_URL = "http://127.0.0.1:8088/api/tools"
+DEFAULT_VOICE = "builtin:zh-female-bright"
+DEFAULT_OUTPUT_VOLUME = 80
+PENDING_SYNC_SETTING_KEY = "o5_pending_sync"
+
+# 当官方 config.example.json 不存在时的最小安全回退模板
+FALLBACK_BASE_TEMPLATE: dict[str, Any] = {
+    "foreground": {
+        "mode": "omni",
+        "omniMode": "video",
+        "protocolVersion": "5",
+        "autoStartSession": True,
+        "voice": DEFAULT_VOICE,
+        "taskPrompt": "",
+    },
+    "audio": {
+        "outputVolume": DEFAULT_OUTPUT_VOLUME,
+    },
+    "tools": {
+        "custom": {
+            "http": [],
+            "mcp": [],
+        },
+        "mcp": {
+            "enabled": False,
+            "servers": [],
+            "note": "reserved_for_agent_hand_mcp",
+        },
+    },
+}
+
+# 明确需要重点保护的鉴权字段名（不区分大小写判断时也会保留所有未覆盖的已有字段）
+_PROTECTED_AUTH_KEYS = frozenset(
+    {
+        "apikey",
+        "api_key",
+        "mapapikey",
+        "apibaseurl",
+        "api_base_url",
+        "token",
+        "accesstoken",
+        "access_token",
+        "refreshtoken",
+        "refresh_token",
+        "secret",
+        "clientsecret",
+        "client_secret",
+        "deviceid",
+        "device_id",
+        "account",
+        "auth",
+    }
+)
+
+_pending_lock = threading.Lock()
+_pending_sync_flag = False
+
+
+def _load_json_dict(path: str | Path) -> dict[str, Any] | None:
+    """安全读取 JSON 文件，不存在或损坏时返回 None。"""
+    p = Path(path)
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """递归合并字典，返回全新深拷贝结果。"""
+    result = copy.deepcopy(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(result.get(key), dict):
+            result[key] = _deep_merge(result[key], val)
+        else:
+            result[key] = copy.deepcopy(val)
+    return result
+
+
+def _clamp_volume(raw_volume: Any, default: int = DEFAULT_OUTPUT_VOLUME) -> int:
+    """将输出音量钳制在 [0, 100] 整数范围。"""
+    try:
+        val = int(float(raw_volume))
+    except (TypeError, ValueError):
+        return default
+    return max(0, min(100, val))
+
+
+def _format_faq_lines(raw_faq: Any) -> str:
+    """将设置中的 FAQ（list 或 JSON 字符串）格式化为提示词条目。"""
+    faq_items: Any = raw_faq
+    if isinstance(raw_faq, str):
+        text = raw_faq.strip()
+        if not text:
+            return ""
+        try:
+            faq_items = json.loads(text)
+        except json.JSONDecodeError:
+            return text
+    if not isinstance(faq_items, list):
+        return ""
+    lines: list[str] = []
+    for item in faq_items:
+        if isinstance(item, dict):
+            q = str(item.get("q", "")).strip()
+            a = str(item.get("a", "")).strip()
+            if q and a:
+                lines.append(f"- 问：{q} 答：{a}")
+    return "\n".join(lines)
+
+
+def _is_truthy(value: Any) -> bool:
+    """将常见布尔/字符串开关值转换为 bool。"""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value or "").strip().lower() in ("true", "1", "yes", "on")
+
+
+def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
+    """渲染第 6.3 节防胡报价 taskPrompt 模板。"""
+    cfg = settings or {}
+    shop_name = str(cfg.get("shop_name") or "本店").strip()
+    welcome = str(
+        cfg.get("welcome_message")
+        or cfg.get("welcome_msg")
+        or "您好，欢迎光临！请问有什么可以帮您？"
+    ).strip()
+    hours = str(
+        cfg.get("business_hours")
+        or cfg.get("open_hours")
+        or "以门店公示为准"
+    ).strip()
+    address = str(cfg.get("address") or "以门店公示为准").strip()
+    contact_note = str(cfg.get("contact_note") or "如需进一步确认，请留下联系方式或扫码联系老板。").strip()
+    extra_rules = str(cfg.get("prompt_rules") or "").strip()
+    faq_block = _format_faq_lines(cfg.get("faq"))
+
+    sections = [
+        f"你是「{shop_name}」的桌面智能迎宾接待员，请使用简短、礼貌、适合语音播报的简体中文回答访客。",
+        f"开场欢迎语：{welcome}",
+        f"基础信息（也可调用 get_shop_info 获取最新值）：营业时间：{hours}；地址：{address}；联系说明：{contact_note}",
+        (
+            "【严格报价与事实红线（禁止胡报价）】\n"
+            "1. 回答任何商品价格、规格、库存时，必须先调用 lookup_catalog 查询最新记录；\n"
+            "2. 只能如实复述工具返回的价格与库存状态，严禁猜测、编造、四舍五入或私自承诺折扣/赠品；\n"
+            "3. 若工具未查到对应商品、价格为空或标注“需评估/待确认”，必须明确告知“暂未查询到确切报价，需向老板确认”，"
+            "并主动邀请访客留下姓名与联系方式，调用 save_lead 记录，必要时调用 notify_owner 通知老板；\n"
+            "4. 严禁编造营业时间、活动规则、售后承诺或医疗/法律建议。"
+        ),
+        (
+            "【接待与结束流程】\n"
+            "- 当访客表达采购意向、预约、大单询价或需要人工介入时，礼貌采集姓名/联系方式/需求并调用 save_lead；\n"
+            "- 遇到紧急求助或访客明确要求找老板时，调用 notify_owner；\n"
+            "- 当访客表示离开、谢谢不需要了或接待完成时，先说一句简短送客语，再调用 end_session 结束会话。"
+        ),
+    ]
+    if faq_block:
+        sections.append(f"【常见问题参考】\n{faq_block}")
+    if extra_rules:
+        sections.append(f"【本店补充要求】\n{extra_rules}")
+
+    return "\n\n".join(sections)
+
+
+def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, Any]]:
+    """生成 5 个标准 O5 HTTP 自定义工具定义（含完整 JSON Schema）。"""
+    prefix = base_url.rstrip("/")
+    return [
+        {
+            "name": "lookup_catalog",
+            "description": "按关键词查询本店商品或服务的最新名称、别名、价格、库存状态和卖点。报价前必须调用。",
+            "url": f"{prefix}/lookup_catalog",
+            "method": "POST",
+            "timeoutMs": 5000,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "商品名称、别名、分类或需求关键词，例如：拿铁、保温杯",
+                    }
+                },
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "get_shop_info",
+            "description": "获取门店名称、营业时间、地址、欢迎语、联系说明与常见问题等最新信息。",
+            "url": f"{prefix}/get_shop_info",
+            "method": "POST",
+            "timeoutMs": 5000,
+            "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "save_lead",
+            "description": "保存访客留资信息并联动通知老板（适用于询价、预约、大宗采购、售后登记）。",
+            "url": f"{prefix}/save_lead",
+            "method": "POST",
+            "timeoutMs": 6000,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "visitor_name": {
+                        "type": "string",
+                        "description": "访客称呼或姓名",
+                    },
+                    "contact": {
+                        "type": "string",
+                        "description": "访客手机号、微信号或其他联系方式",
+                    },
+                    "intent": {
+                        "type": "string",
+                        "description": "访客具体咨询或预约意向摘要",
+                    },
+                },
+                "required": ["visitor_name", "contact", "intent"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "notify_owner",
+            "description": "向老板推送即时提醒（内置 60 秒同类防刷屏限流）。",
+            "url": f"{prefix}/notify_owner",
+            "method": "POST",
+            "timeoutMs": 6000,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "reason": {
+                        "type": "string",
+                        "description": "需要通知老板的原因说明",
+                    },
+                    "urgency": {
+                        "type": "string",
+                        "enum": ["low", "normal", "high", "urgent"],
+                        "description": "紧急程度：low/normal/high/urgent",
+                    },
+                    "visitor_name": {
+                        "type": "string",
+                        "description": "可选：访客称呼",
+                    },
+                    "contact": {
+                        "type": "string",
+                        "description": "可选：访客联系方式",
+                    },
+                },
+                "required": ["reason", "urgency"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "end_session",
+            "description": "在完成送客语后结束当前迎宾会话，通知系统延时切回待机画面。",
+            "url": f"{prefix}/end_session",
+            "method": "POST",
+            "timeoutMs": 5000,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "summary": {
+                        "type": "string",
+                        "description": "本次接待的一句话摘要",
+                    }
+                },
+                "required": ["summary"],
+                "additionalProperties": False,
+            },
+        },
+    ]
+
+
+def build_o5_config(
+    settings: dict[str, Any] | None = None,
+    existing_config: dict[str, Any] | None = None,
+    example_path: str | Path = DEFAULT_EXAMPLE_PATH,
+    tools_base_url: str = DEFAULT_TOOLS_BASE_URL,
+) -> dict[str, Any]:
+    """合成完整的 o5_config.json 字典，严格保留已有鉴权字段。"""
+    cfg_settings = settings or {}
+    example_data = _load_json_dict(example_path)
+    base = example_data if example_data is not None else FALLBACK_BASE_TEMPLATE
+
+    merged = _deep_merge(base, existing_config or {})
+
+    # 额外显式确保 existing_config 中所有顶层鉴权字段原样保留
+    if existing_config:
+        for key, value in existing_config.items():
+            if key.lower() in _PROTECTED_AUTH_KEYS:
+                merged[key] = copy.deepcopy(value)
+
+    # 注入 foreground
+    fg = merged.get("foreground")
+    if not isinstance(fg, dict):
+        fg = {}
+    fg["mode"] = "omni"
+    fg["omniMode"] = "video"
+    fg["protocolVersion"] = "5"
+    fg["autoStartSession"] = True
+    fg["voice"] = str(cfg_settings.get("voice") or fg.get("voice") or DEFAULT_VOICE).strip()
+    fg["taskPrompt"] = render_task_prompt(cfg_settings)
+    merged["foreground"] = fg
+
+    # 注入 audio.outputVolume
+    audio = merged.get("audio")
+    if not isinstance(audio, dict):
+        audio = {}
+    audio["outputVolume"] = _clamp_volume(
+        cfg_settings.get("output_volume", audio.get("outputVolume", DEFAULT_OUTPUT_VOLUME))
+    )
+    merged["audio"] = audio
+
+    # 注入 tools.custom.http 并按开关安全注入 AgentHand Streamable HTTP MCP
+    tools = merged.get("tools")
+    if not isinstance(tools, dict):
+        tools = {}
+    custom = tools.get("custom")
+    if not isinstance(custom, dict):
+        custom = {}
+    custom["http"] = build_http_tools(base_url=tools_base_url)
+
+    # 保留已有 tools.custom.mcp 列表，不覆盖用户或其他插件的 MCP 配置
+    existing_custom_mcp = custom.get("mcp")
+    mcp_list: list[dict[str, Any]] = (
+        copy.deepcopy(existing_custom_mcp) if isinstance(existing_custom_mcp, list) else []
+    )
+    agenthand_enabled = _is_truthy(cfg_settings.get("agenthand_mcp_enabled"))
+    agenthand_url = str(cfg_settings.get("agenthand_mcp_url") or "").strip()
+    if agenthand_enabled and agenthand_url:
+        agenthand_entry = {
+            "name": "agenthand",
+            "transport": "streamable_http",
+            "url": agenthand_url,
+            "enabled": True,
+        }
+        replaced = False
+        for idx, item in enumerate(mcp_list):
+            if isinstance(item, dict) and (
+                item.get("name") == "agenthand" or item.get("url") == agenthand_url
+            ):
+                updated_item = copy.deepcopy(item)
+                updated_item.update(agenthand_entry)
+                mcp_list[idx] = updated_item
+                replaced = True
+                break
+        if not replaced:
+            mcp_list.append(agenthand_entry)
+    custom["mcp"] = mcp_list
+    tools["custom"] = custom
+
+    # 兼容保留顶层 tools.mcp 预留节点
+    if "mcp" not in tools or not isinstance(tools.get("mcp"), dict):
+        tools["mcp"] = {
+            "enabled": False,
+            "servers": [],
+            "note": "reserved_for_agent_hand_mcp",
+        }
+    merged["tools"] = tools
+
+    return merged
+
+
+def atomic_write_json(target_path: str | Path, data: dict[str, Any]) -> Path:
+    """使用临时文件 + flush + fsync + os.replace 原子写入 JSON 文件。"""
+    dest = Path(target_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{dest.name}.",
+        suffix=".tmp",
+        dir=str(dest.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+            tmp_file.write(serialized)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())
+        os.replace(tmp_name, str(dest))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return dest
+
+
+def is_pending_sync(storage: Any = None) -> bool:
+    """查询当前是否存在待落盘的配置同步标记。"""
+    if storage is not None and hasattr(storage, "get_setting"):
+        val = str(storage.get_setting(PENDING_SYNC_SETTING_KEY, "false")).strip().lower()
+        if val in ("true", "1", "yes"):
+            return True
+    with _pending_lock:
+        return _pending_sync_flag
+
+
+def _set_pending_sync(value: bool, storage: Any = None) -> None:
+    """同步更新内存与可选数据库中的 pending_sync 标记。"""
+    global _pending_sync_flag
+    with _pending_lock:
+        _pending_sync_flag = bool(value)
+    if storage is not None and hasattr(storage, "set_setting"):
+        storage.set_setting(PENDING_SYNC_SETTING_KEY, "true" if value else "false")
+
+
+def safe_sync(
+    active: bool,
+    settings: dict[str, Any] | None = None,
+    target_path: str | Path = DEFAULT_TARGET_PATH,
+    example_path: str | Path = DEFAULT_EXAMPLE_PATH,
+    tools_base_url: str = DEFAULT_TOOLS_BASE_URL,
+    storage: Any = None,
+) -> dict[str, Any]:
+    """安全同步 o5_config.json。
+
+    - active=True：绝不直接写盘，仅标记 pending_sync=True；
+    - active=False：读取现有目标文件保留鉴权字段，合并模板并原子落盘，同时清除 pending_sync。
+    """
+    if active:
+        _set_pending_sync(True, storage=storage)
+        return {
+            "synced": False,
+            "pending_sync": True,
+            "path": str(target_path),
+            "reason": "active_session_deferred",
+        }
+
+    existing = _load_json_dict(target_path)
+    merged = build_o5_config(
+        settings=settings,
+        existing_config=existing,
+        example_path=example_path,
+        tools_base_url=tools_base_url,
+    )
+    written_path = atomic_write_json(target_path, merged)
+    _set_pending_sync(False, storage=storage)
+    return {
+        "synced": True,
+        "pending_sync": False,
+        "path": str(written_path),
+        "reason": "synced",
+    }
+
+
+def flush_pending_sync(
+    active: bool,
+    settings: dict[str, Any] | None = None,
+    target_path: str | Path = DEFAULT_TARGET_PATH,
+    example_path: str | Path = DEFAULT_EXAMPLE_PATH,
+    tools_base_url: str = DEFAULT_TOOLS_BASE_URL,
+    storage: Any = None,
+) -> dict[str, Any]:
+    """若当前存在 pending_sync 且非 ACTIVE 态，则立即补写配置。"""
+    if not is_pending_sync(storage=storage):
+        return {
+            "synced": False,
+            "pending_sync": False,
+            "path": str(target_path),
+            "reason": "no_pending_sync",
+        }
+    return safe_sync(
+        active=active,
+        settings=settings,
+        target_path=target_path,
+        example_path=example_path,
+        tools_base_url=tools_base_url,
+        storage=storage,
+    )

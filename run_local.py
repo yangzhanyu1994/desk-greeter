@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""DeskGreeter 电脑端本地一键联调脚本。
+
+用于在没有松果 CAM 硬件的 macOS/Linux/Windows 电脑上启动 8088 Web 管理台与
+全部 5 个 O5 HTTP 工具端点，并模拟 supervisor 的 end_session 回调与配置同步状态。
+
+示例用法：
+    python3 run_local.py
+    python3 run_local.py --host 127.0.0.1 --port 8088 --data-dir ./data
+    python3 run_local.py --simulate-active
+"""
+
+from __future__ import annotations
+
+import argparse
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict
+
+from greeter import o5_config_gen, presets, storage
+from greeter.notifier import Notifier
+from greeter.web_server import WebAppContext, create_web_server
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="DeskGreeter 电脑端本地联调入口")
+    parser.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    parser.add_argument("--port", type=int, default=8088, help="监听端口（默认 8088）")
+    parser.add_argument("--data-dir", default="data", help="本地数据目录（默认 ./data）")
+    parser.add_argument(
+        "--o5-config",
+        default="",
+        help="本地联调时可选的 o5_config.json 输出路径（留空则写入 <data-dir>/o5_config.local.json）",
+    )
+    parser.add_argument(
+        "--simulate-active",
+        action="store_true",
+        help="模拟处于接待 ACTIVE 态，用于验证 safe_sync 延迟落盘逻辑",
+    )
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    data_dir = Path(args.data_dir).resolve()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = data_dir / "greeter.db"
+    config_path = Path(args.o5_config).resolve() if args.o5_config else (data_dir / "o5_config.local.json")
+
+    store = storage.GreeterStorage(str(db_path))
+    notifier = Notifier()
+
+    sim_state: Dict[str, Any] = {
+        "active": bool(args.simulate_active),
+        "pending_sync": False,
+        "last_end_summary": "",
+    }
+
+    def config_sync_fn(settings: Dict[str, Any]) -> Dict[str, Any]:
+        """联调态安全同步回调：调用 o5_config_gen.safe_sync 并打印状态。"""
+        try:
+            synced = o5_config_gen.safe_sync(
+                active=sim_state["active"],
+                settings=settings,
+                target_path=str(config_path),
+                storage=store,
+            )
+            if isinstance(synced, bool):
+                sim_state["pending_sync"] = not synced
+                status = "synced" if synced else "deferred"
+            elif isinstance(synced, dict):
+                status = str(synced.get("status", "synced"))
+                sim_state["pending_sync"] = bool(synced.get("pending", status == "deferred"))
+            else:
+                status = "synced"
+                sim_state["pending_sync"] = False
+        except Exception as exc:
+            print(f"[run_local] safe_sync 调用异常：{exc}")
+            status = "error"
+        print(f"[run_local] safe_sync -> status={status}, active={sim_state['active']}, target={config_path}")
+        return {"status": status, "pending": sim_state["pending_sync"]}
+
+    def on_end_session(summary: str) -> None:
+        """模拟 supervisor 收到 end_session 后 3 秒延迟退出 O5。"""
+        sim_state["last_end_summary"] = summary
+        print(f"[run_local] 收到 end_session 回调：summary={summary!r}，模拟 3 秒后切回待机")
+
+        def _finish() -> None:
+            time.sleep(3.0)
+            sim_state["active"] = False
+            print("[run_local] 模拟 O5 已平滑退出，状态切回 STANDBY")
+
+        threading.Thread(target=_finish, daemon=True).start()
+
+    ctx = WebAppContext(
+        storage=store,
+        notifier=notifier,
+        presets_module=presets,
+        config_sync_fn=config_sync_fn,
+        on_end_session=on_end_session,
+        is_active_fn=lambda: bool(sim_state["active"]),
+        pending_sync_fn=lambda: bool(sim_state["pending_sync"]),
+        data_dir=data_dir,
+    )
+
+    server = create_web_server(ctx, host=args.host, port=args.port)
+    print(f"[run_local] 数据库已初始化：{db_path}")
+    print(f"[run_local] 管理台地址：http://{args.host}:{server.bound_port}/")
+    print(f"[run_local] 模拟 ACTIVE 态：{sim_state['active']}")
+    print("[run_local] 按 Ctrl+C 停止服务")
+
+    def _stop(_sig: int, _frame: Any) -> None:
+        print("\n[run_local] 正在关闭服务...")
+        server.shutdown()
+        sys.exit(0)
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

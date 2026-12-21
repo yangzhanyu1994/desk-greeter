@@ -1,0 +1,531 @@
+"""DeskGreeter 板端主入口。
+
+整合：
+- greeter.storage（SQLite 本地四表）
+- greeter.presets（4 套行业预设）
+- greeter.notifier（飞书/企微/钉钉/通用 Webhook 推送）
+- greeter.o5_config_gen（o5_config.json 安全合成与 pending_sync）
+- greeter.web_server（后台线程启动 :8088 管理台与 5 个 HTTP 工具）
+- greeter.guard_logic（近距人形防误触守门状态机）
+- greeter.supervisor（o5-harness-rs 生命周期与硬件独占释放）
+- greeter.board_ui（640x480 MaixPy 迎宾待机触屏 UI）
+- OTA 防打断 busy 锁（/maixapp/modelbest/run/busy）与 SIGINT/SIGTERM/atexit 清理
+"""
+
+from __future__ import annotations
+
+import argparse
+import atexit
+from pathlib import Path
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+from typing import Any, Optional
+
+from greeter import o5_config_gen, presets
+from greeter.board_ui import BoardUI, BoardViewState, has_maix, hit_test
+from greeter.guard_logic import GuardConfig, GuardState, GuardStateMachine, compute_box_ratio
+from greeter.notifier import Notifier
+from greeter.storage import GreeterStorage
+from greeter.supervisor import (
+    DEFAULT_O5_BINARY,
+    DEFAULT_O5_LOG_PATH,
+    O5Supervisor,
+    O5SupervisorConfig,
+    SessionResult,
+    release_camera,
+)
+from greeter.web_server import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    WebAppContext,
+    create_web_server,
+)
+
+
+DEFAULT_BUSY_LOCK_PATH = "/maixapp/modelbest/run/busy"
+DEFAULT_DETECTOR_MODEL = "/root/models/yolov5s.mud"
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """检查指定 PID 的进程是否仍然存活。"""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+class BusyLock:
+    """OTA 防打断锁管理器。
+
+    仅原子写入自身 PID；清理时校验锁文件内容是否仍为自身 PID，
+    绝不强行删除未知活跃进程持有的锁。
+    """
+
+    def __init__(self, path: str | Path = DEFAULT_BUSY_LOCK_PATH) -> None:
+        self.path = Path(path)
+        self.pid = os.getpid()
+        self.acquired = False
+
+    def acquire(self) -> tuple[bool, str]:
+        """尝试原子获取 busy 锁。"""
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return False, f"无法创建锁目录 {self.path.parent}: {exc}"
+
+        if self.path.exists():
+            try:
+                raw = self.path.read_text(encoding="utf-8").strip()
+                existing_pid = int(raw) if raw.isdigit() else -1
+            except OSError as exc:
+                return False, f"无法读取现有锁文件: {exc}"
+
+            if existing_pid == self.pid:
+                self.acquired = True
+                return True, "already_owned"
+            if existing_pid > 0 and _is_pid_alive(existing_pid):
+                return False, f"锁文件被活跃进程占用 (pid={existing_pid})"
+
+        # 原子写入临时文件后替换（使用唯一临时文件名）
+        tmp_path = self.path.with_name(f".{self.path.name}.{self.pid}.tmp")
+        try:
+            fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+            try:
+                payload = f"{self.pid}\n".encode("ascii")
+                os.write(fd, payload)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(str(tmp_path), str(self.path))
+            self.acquired = True
+            return True, "acquired"
+        except OSError as exc:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            return False, f"写入锁文件失败: {exc}"
+
+    def release(self) -> bool:
+        """仅当锁文件内容为自身 PID 时才清理锁文件。"""
+        if not self.acquired:
+            return False
+        try:
+            if self.path.exists():
+                raw = self.path.read_text(encoding="utf-8").strip()
+                if raw == str(self.pid):
+                    self.path.unlink()
+                    self.acquired = False
+                    return True
+                # 锁已被其他进程接管，不强删
+                self.acquired = False
+                return False
+        except OSError:
+            self.acquired = False
+            return False
+        self.acquired = False
+        return True
+
+
+def get_local_ip() -> str:
+    """获取本机局域网 IP（不发出真实网络流量）。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("10.255.255.255", 1))
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+def _parse_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_int(value: Any, default: int) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_bool(value: Any, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raw = str(value).strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _read_settings(storage: GreeterStorage) -> dict[str, str]:
+    """统一读取全部店铺设置。"""
+    if hasattr(storage, "get_all_settings"):
+        return dict(storage.get_all_settings() or {})
+    if hasattr(storage, "get_settings"):
+        return dict(storage.get_settings() or {})
+    return {}
+
+
+class DeskGreeterApp:
+    """DeskGreeter 板端应用主控制器。"""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.data_dir = Path(args.data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.data_dir / "greeter.db"
+        self.qr_path = self.data_dir / "owner_qr.png"
+
+        self.storage = GreeterStorage(self.db_path)
+        self.storage.init_db()
+        self.notifier = Notifier()
+
+        settings = _read_settings(self.storage)
+        self.guard = GuardStateMachine(
+            GuardConfig(
+                min_box_ratio=_parse_float(settings.get("min_box_ratio"), 0.12),
+                hold_seconds=_parse_float(settings.get("hold_seconds"), 1.5),
+                max_missed_frames=_parse_int(settings.get("max_missed_frames"), 2),
+                cooldown_seconds=_parse_float(settings.get("cooldown_seconds"), 5.0),
+            )
+        )
+
+        self._stop_event = threading.Event()
+        self._active_session_id: Optional[int] = None
+        self._auto_wake_enabled: bool = _parse_bool(settings.get("auto_wake_enabled"), True)
+        self._cam: Any = None
+        self._detector: Any = None
+        self._disp: Any = None
+        self._ts: Any = None
+        self._ui = BoardUI()
+
+        self.o5_config_path = args.o5_config or (
+            str(self.data_dir / "o5_config.preview.json")
+            if args.dry_run
+            else o5_config_gen.DEFAULT_TARGET_PATH
+        )
+
+        self.supervisor = O5Supervisor(
+            O5SupervisorConfig(
+                binary_path=args.o5_bin,
+                log_path=args.o5_log,
+                idle_timeout=_parse_float(settings.get("idle_timeout"), 35.0),
+                max_duration=_parse_float(settings.get("max_duration"), 180.0),
+                cooldown_seconds=_parse_float(settings.get("cooldown_seconds"), 5.0),
+            ),
+            release_camera_cb=self._release_camera_for_o5,
+            on_session_end=self._handle_session_end,
+            on_sync_pending=self._flush_pending_sync,
+            log_fn=self._log,
+        )
+
+        self.web_context = WebAppContext(
+            storage=self.storage,
+            notifier=self.notifier,
+            presets_module=presets,
+            config_sync_fn=self._handle_config_sync,
+            on_end_session=self._handle_web_end_session,
+            is_active_fn=lambda: self.guard.state in (
+                GuardState.HANDOFF_ACTIVE,
+                GuardState.ACTIVE,
+                GuardState.HANDOFF_STANDBY,
+            ),
+            pending_sync_fn=lambda: o5_config_gen.is_pending_sync(self.storage),
+            get_session_id_fn=lambda: self._active_session_id,
+            data_dir=self.data_dir,
+        )
+        self.web_server = None
+        self.busy_lock = BusyLock(args.busy_lock)
+
+    def _log(self, msg: str) -> None:
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        print(f"[DeskGreeter {ts}] {msg}", flush=True)
+
+    def _refresh_thresholds_from_settings(self, settings: dict[str, Any]) -> None:
+        self._auto_wake_enabled = _parse_bool(
+            settings.get("auto_wake_enabled"), self._auto_wake_enabled
+        )
+        self.guard.update_config(
+            min_box_ratio=_parse_float(settings.get("min_box_ratio"), self.guard.config.min_box_ratio),
+            hold_seconds=_parse_float(settings.get("hold_seconds"), self.guard.config.hold_seconds),
+            cooldown_seconds=_parse_float(settings.get("cooldown_seconds"), self.guard.config.cooldown_seconds),
+        )
+        self.supervisor.config.idle_timeout = _parse_float(
+            settings.get("idle_timeout"), self.supervisor.config.idle_timeout
+        )
+        self.supervisor.config.max_duration = _parse_float(
+            settings.get("max_duration"), self.supervisor.config.max_duration
+        )
+        self.supervisor.config.cooldown_seconds = _parse_float(
+            settings.get("cooldown_seconds"), self.supervisor.config.cooldown_seconds
+        )
+
+    def _handle_config_sync(self, settings: dict[str, Any]) -> dict[str, Any]:
+        self._refresh_thresholds_from_settings(settings)
+        active = self.guard.state in (
+            GuardState.HANDOFF_ACTIVE,
+            GuardState.ACTIVE,
+            GuardState.HANDOFF_STANDBY,
+        )
+        return o5_config_gen.safe_sync(
+            active=active,
+            settings=settings,
+            target_path=self.o5_config_path,
+            storage=self.storage,
+        )
+
+    def _flush_pending_sync(self) -> None:
+        settings = _read_settings(self.storage)
+        res = o5_config_gen.flush_pending_sync(
+            active=False,
+            settings=settings,
+            target_path=self.o5_config_path,
+            storage=self.storage,
+        )
+        if res.get("synced"):
+            self._log(f"已补刷 pending_sync 配置到 {self.o5_config_path}")
+
+    def _handle_web_end_session(self, summary: str) -> None:
+        self._log(f"收到 Web end_session 回调，3s 后退出 O5: summary={summary}")
+        self.supervisor.request_end_session(summary=summary, delay=3.0)
+
+    def _handle_session_end(self, result: SessionResult) -> None:
+        self._log(
+            f"O5 会话结束: reason={result.end_reason}, duration={result.duration_sec:.1f}s, "
+            f"exit_code={result.exit_code}, recover={result.needs_error_recover}"
+        )
+        if self._active_session_id is not None:
+            try:
+                self.storage.end_session(
+                    self._active_session_id,
+                    end_reason=result.end_reason,
+                    summary=result.summary or result.error_message,
+                    duration_sec=result.duration_sec,
+                )
+            except Exception as exc:
+                self._log(f"写入会话结束记录失败: {exc}")
+            self._active_session_id = None
+
+    def _release_camera_for_o5(self) -> None:
+        cam = self._cam
+        self._cam = None
+        release_camera(cam, wait_seconds=self.supervisor.config.camera_release_wait)
+
+    def _open_hardware(self) -> None:
+        from maix import camera, display, nn, touchscreen  # type: ignore
+
+        if self._disp is None:
+            self._disp = display.Display()
+        if self._ts is None:
+            self._ts = touchscreen.TouchScreen()
+        if self._detector is None and Path(self.args.detector_model).is_file():
+            self._detector = nn.YOLOv5(model=self.args.detector_model)
+        if self._cam is None:
+            w = self._detector.input_width() if self._detector is not None else 640
+            h = self._detector.input_height() if self._detector is not None else 480
+            self._cam = camera.Camera(w, h)
+
+    def _close_hardware(self) -> None:
+        if self._cam is not None:
+            self._release_camera_for_o5()
+        self._detector = None
+        self._disp = None
+        self._ts = None
+
+    def _build_view_state(self, settings: dict[str, Any]) -> BoardViewState:
+        stats = self.storage.get_today_stats()
+        today_visitors = int(stats.get("sessions_count", stats.get("visitors", 0)) or 0)
+        return BoardViewState(
+            shop_name=settings.get("shop_name") or "欢迎光临",
+            status_badge=settings.get("shop_status") or settings.get("status_label") or "AI 接待员在线",
+            welcome_text=settings.get("welcome_msg") or settings.get("welcome_message") or "走近或点击下方按钮，开始语音咨询。",
+            business_hours=settings.get("open_hours") or settings.get("business_hours") or "09:00 - 21:00",
+            wifi_name=settings.get("wifi_ssid") or settings.get("wifi_info") or "",
+            wifi_password=settings.get("wifi_password") or "",
+            ip_address=get_local_ip(),
+            today_visitors=today_visitors,
+            mode=self.guard.state.value,
+            qr_path=str(self.qr_path),
+        )
+
+    def _register_signals(self) -> None:
+        def _on_signal(signum: int, _frame: Any) -> None:
+            self._log(f"收到信号 {signum}，准备安全退出...")
+            self._stop_event.set()
+            self.supervisor.request_stop(reason=f"signal_{signum}")
+
+        signal.signal(signal.SIGINT, _on_signal)
+        signal.signal(signal.SIGTERM, _on_signal)
+        atexit.register(self.busy_lock.release)
+
+    def _start_web_server(self) -> None:
+        if self.args.no_web:
+            return
+        self.web_server = create_web_server(
+            context=self.web_context,
+            host=self.args.host,
+            port=self.args.port,
+        )
+        self.web_server.start_background()
+        self._log(f"Web 管理台已启动: http://{get_local_ip()}:{self.web_server.bound_port}/")
+
+    def _run_o5_session(self, trigger_type: str, settings: dict[str, Any]) -> None:
+        self._ui.show(self._disp, self._build_view_state(settings))
+        try:
+            sess = self.storage.create_session(trigger_type=trigger_type)
+            self._active_session_id = int(sess["id"])
+        except Exception as exc:
+            self._log(f"创建会话记录失败: {exc}")
+            self._active_session_id = None
+
+        self.guard.mark_active()
+        result = self.supervisor.run_session(trigger_type=trigger_type)
+        self.guard.begin_handoff_standby()
+
+        if result.needs_error_recover:
+            self.guard.enter_error_recover(reason=result.error_message or result.end_reason)
+        else:
+            self.guard.complete_standby(enter_cooldown=False)
+
+    def run(self) -> int:
+        """启动 DeskGreeter 主循环。"""
+        self._register_signals()
+
+        ok, lock_detail = self.busy_lock.acquire()
+        if not ok:
+            self._log(f"无法获取 OTA 防打断锁 ({self.busy_lock.path}): {lock_detail}")
+            if not self.args.dry_run:
+                return 2
+            self._log("dry-run 模式忽略 busy 锁写入失败，继续执行。")
+
+        try:
+            self._start_web_server()
+            self.guard.mark_ready()
+
+            if self.args.dry_run:
+                settings = _read_settings(self.storage)
+                self._log(f"dry-run 模式自检通过: db={self.db_path}, o5_config={self.o5_config_path}")
+                self._log(f"当前状态快照: {self.guard.snapshot()}")
+                self._handle_config_sync(settings)
+                return 0
+
+            if not has_maix():
+                self._log(
+                    "未检测到 MaixPy 硬件环境（缺少 maix 包）。"
+                    "电脑端联调请运行 run_local.py，或使用 --dry-run 做无硬件自检。"
+                )
+                return 1
+
+            self._open_hardware()
+            last_ui_refresh = 0.0
+            self._log("进入板端守门待机主循环。")
+
+            while not self._stop_event.is_set():
+                now = time.monotonic()
+                self.guard.tick(now)
+                settings = _read_settings(self.storage)
+                # STANDBY 循环内热更新灵敏度、超时与自动唤醒开关
+                self._refresh_thresholds_from_settings(settings)
+
+                if self._cam is None:
+                    self._open_hardware()
+
+                # 读取触屏事件
+                if self._ts is not None:
+                    tx, ty, pressed = self._ts.read()
+                    if pressed:
+                        action = hit_test(tx, ty)
+                        if action == "exit":
+                            self._log("用户点击屏幕退出按钮。")
+                            break
+                        if action == "consult" and self.guard.request_manual_trigger("touch_button", now):
+                            self._run_o5_session("touch_button", settings)
+                            continue
+
+                # 定时刷新待机迎宾屏（约 1 Hz）
+                if now - last_ui_refresh >= 1.0:
+                    self._ui.show(self._disp, self._build_view_state(settings))
+                    last_ui_refresh = now
+
+                # 近距人形检测（受 auto_wake_enabled 开关控制）
+                if (
+                    self._auto_wake_enabled
+                    and self._cam is not None
+                    and self._detector is not None
+                    and self.guard.state == GuardState.STANDBY
+                ):
+                    img = self._cam.read()
+                    if img is not None:
+                        objs = self._detector.detect(img, conf_th=0.5, iou_th=0.45)
+                        ratios = []
+                        for obj in objs:
+                            if getattr(obj, "class_id", -1) == 0:
+                                ratios.append(compute_box_ratio(obj.w, obj.h, img.width(), img.height()))
+                        trigger = self.guard.process_detection(ratios, now)
+                        if trigger is not None:
+                            self._log(f"检测到近距访客停留，触发 O5: {trigger}")
+                            self._run_o5_session(trigger, settings)
+                            continue
+                elif not self._auto_wake_enabled:
+                    self.guard.detector.reset()
+
+                time.sleep(0.05)
+
+            return 0
+        finally:
+            self._close_hardware()
+            if self.web_server is not None:
+                try:
+                    self.web_server.shutdown()
+                except Exception:
+                    pass
+            try:
+                self.storage.close()
+            except Exception:
+                pass
+            self.busy_lock.release()
+            self._log("DeskGreeter 已安全退出。")
+
+
+def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="DeskGreeter 板端守门主程序")
+    parser.add_argument("--data-dir", default="data", help="本地数据目录（默认 data）")
+    parser.add_argument("--host", default=DEFAULT_HOST, help="Web 管理台监听地址（默认 0.0.0.0）")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Web 管理台监听端口（默认 8088）")
+    parser.add_argument("--no-web", action="store_true", help="不启动内嵌 Web 管理台")
+    parser.add_argument("--busy-lock", default=DEFAULT_BUSY_LOCK_PATH, help="OTA 防打断锁文件路径")
+    parser.add_argument("--o5-bin", default=DEFAULT_O5_BINARY, help="o5-harness-rs 可执行文件路径")
+    parser.add_argument("--o5-log", default=DEFAULT_O5_LOG_PATH, help="o5_harness_rs.log 日志文件路径")
+    parser.add_argument("--o5-config", default="", help="o5_config.json 输出路径（默认按官方路径）")
+    parser.add_argument("--detector-model", default=DEFAULT_DETECTOR_MODEL, help="人形检测模型路径")
+    parser.add_argument("--dry-run", action="store_true", help="无硬件自检模式（验证 DB/配置/Web 启动后退出）")
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = parse_args(argv)
+    app = DeskGreeterApp(args)
+    return app.run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

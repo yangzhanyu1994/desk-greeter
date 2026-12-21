@@ -1,0 +1,11 @@
+id: desk_greeter
+name: DeskGreeter AI 接待员
+name[zh]: DeskGreeter AI 接待员
+version: 0.1.0
+author: DeskGreeter Team
+icon: icon.png
+desc: 门店前台 AI 迎宾接待守门应用（待机检测、Web 配店后台、O5 语音会话监督）
+files:
+  - main.py
+  - app.yaml
+  - greeter

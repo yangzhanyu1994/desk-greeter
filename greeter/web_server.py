@@ -1,0 +1,1808 @@
+"""DeskGreeter 零依赖 Web 管理台与 O5 HTTP 工具服务端（端口默认 8088）。
+
+职责：
+1. 提供移动端自适应的老板配店后台 HTML（纯内联 CSS/JS，无外部 CDN，无 Emoji）。
+2. 提供管理台 REST API：状态查询、店铺设置与 4 套预设应用、商品库 CRUD、
+   拍照 OCR 导入、老板二维码上传与预览、通知测试、UTF-8 BOM CSV 导出。
+3. 提供 5 个 O5 Harness 自定义 HTTP 工具端点（仅接受 JSON POST）：
+   - POST /api/tools/lookup_catalog
+   - POST /api/tools/get_shop_info
+   - POST /api/tools/save_lead
+   - POST /api/tools/notify_owner
+   - POST /api/tools/end_session
+4. 严格执行请求体大小限制、PNG 魔数校验、路径安全检查与畸形 JSON 返回 400。
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import os
+import re
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+from greeter import ocr_importer
+
+DEFAULT_HOST = "0.0.0.0"
+DEFAULT_PORT = 8088
+
+MAX_JSON_BODY_BYTES = 2 * 1024 * 1024       # 普通 JSON 请求上限 2 MB
+MAX_UPLOAD_BODY_BYTES = 12 * 1024 * 1024    # 图片上传 JSON 上限 12 MB
+MAX_QR_BYTES = 2 * 1024 * 1024              # 二维码 PNG 原始文件上限 2 MB
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+# ---------------------------------------------------------------------------
+# 老板配店后台 HTML（纯内联 CSS/JS，无外部 CDN，严禁 Emoji）
+# ---------------------------------------------------------------------------
+
+ADMIN_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>DeskGreeter 门店接待管理台</title>
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --text: #1c2430;
+    --muted: #64748b;
+    --line: #e2e8f0;
+    --primary: #1d4ed8;
+    --primary-hover: #1e40af;
+    --ok: #15803d;
+    --ok-bg: #dcfce7;
+    --warn: #b45309;
+    --warn-bg: #fef3c7;
+    --err: #b91c1c;
+    --err-bg: #fee2e2;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Source Han Sans CN", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  header {
+    background: #0f172a;
+    color: #fff;
+    padding: 14px 16px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .status-pill {
+    font-size: 12px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #1e293b;
+    color: #cbd5e1;
+    white-space: nowrap;
+  }
+  .status-pill.active {
+    background: #166534;
+    color: #dcfce7;
+  }
+  .container {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 14px;
+  }
+  .tabs {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding-bottom: 10px;
+    margin-bottom: 8px;
+  }
+  .tab-btn {
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--text);
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tab-btn.active {
+    background: var(--primary);
+    color: #fff;
+    border-color: var(--primary);
+  }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  .card h2 {
+    margin: 0 0 12px 0;
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+    gap: 10px;
+  }
+  .stat-box {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px;
+    background: #f8fafc;
+  }
+  .stat-label { font-size: 12px; color: var(--muted); }
+  .stat-val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+  .preset-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .preset-btn {
+    border: 1px solid var(--line);
+    background: #f8fafc;
+    color: var(--text);
+    padding: 10px;
+    border-radius: 8px;
+    text-align: left;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .preset-btn strong { display: block; margin-bottom: 2px; }
+  .preset-btn span { font-size: 12px; color: var(--muted); }
+  .field { margin-bottom: 12px; }
+  .field label {
+    display: block;
+    font-size: 13px;
+    font-weight: 500;
+    margin-bottom: 4px;
+  }
+  .field input[type="text"],
+  .field input[type="url"],
+  .field input[type="password"],
+  .field input[type="number"],
+  .field select,
+  .field textarea {
+    width: 100%;
+    padding: 9px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    font-size: 14px;
+    font-family: inherit;
+    background: #fff;
+  }
+  .field textarea { min-height: 76px; resize: vertical; }
+  .range-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .range-row input[type="range"] { flex: 1; }
+  .range-val { min-width: 58px; text-align: right; font-size: 13px; color: var(--muted); }
+  .row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  @media (max-width: 640px) {
+    .row-2 { grid-template-columns: 1fr; }
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 9px 16px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--text);
+    font-size: 13px;
+    cursor: pointer;
+    text-decoration: none;
+  }
+  .btn-primary {
+    background: var(--primary);
+    color: #fff;
+    border-color: var(--primary);
+  }
+  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-danger {
+    color: var(--err);
+    border-color: #fecaca;
+    background: #fef2f2;
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .toast {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    background: #0f172a;
+    color: #fff;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s;
+    z-index: 50;
+    max-width: 90vw;
+  }
+  .toast.show { opacity: 1; }
+  .toast.ok { background: var(--ok); }
+  .toast.err { background: var(--err); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th, td {
+    border-bottom: 1px solid var(--line);
+    padding: 8px 6px;
+    text-align: left;
+    vertical-align: top;
+  }
+  th { color: var(--muted); font-weight: 500; }
+  .table-wrap { overflow-x: auto; }
+  .qr-preview {
+    width: 168px;
+    height: 168px;
+    border: 1px dashed #cbd5e1;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #f8fafc;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 12px;
+    margin-top: 8px;
+  }
+  .qr-preview img { width: 100%; height: 100%; object-fit: contain; }
+  .tag {
+    display: inline-block;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    background: #e2e8f0;
+    color: #334155;
+  }
+  .tag.ok { background: var(--ok-bg); color: var(--ok); }
+  .tag.warn { background: var(--warn-bg); color: var(--warn); }
+  .tag.err { background: var(--err-bg); color: var(--err); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="headerTitle">DeskGreeter 门店接待管理台</h1>
+  <span id="runtimeStatus" class="status-pill">待机中</span>
+</header>
+
+<div class="container">
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="dashboard">今日看板</button>
+    <button class="tab-btn" data-tab="shop">店铺与预设</button>
+    <button class="tab-btn" data-tab="catalog">商品与 OCR</button>
+    <button class="tab-btn" data-tab="notify">通知与硬件</button>
+  </div>
+
+  <!-- 今日看板 -->
+  <section id="tab-dashboard" class="panel active">
+    <div class="card">
+      <h2>今日客流与留资概览</h2>
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">今日接待数</div>
+          <div class="stat-val" id="statSessions">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">今日留资数</div>
+          <div class="stat-val" id="statLeads">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">平均接待时长</div>
+          <div class="stat-val" id="statAvgDur">0s</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">在售商品数</div>
+          <div class="stat-val" id="statCatalog">0</div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="btnRefresh">刷新数据</button>
+        <a class="btn btn-primary" href="/api/leads/export.csv" download="leads.csv">导出留资 CSV</a>
+      </div>
+      <div class="hint" id="syncHint">配置状态：已同步</div>
+    </div>
+
+    <div class="card">
+      <h2>最近留资记录</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>时间</th><th>姓名</th><th>联系方式</th><th>意向</th><th>通知状态</th></tr>
+          </thead>
+          <tbody id="leadsTbody">
+            <tr><td colspan="5" style="color:#64748b">暂无留资记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>最近接待会话</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>开始时间</th><th>触发方式</th><th>时长</th><th>结束原因</th><th>摘要</th></tr>
+          </thead>
+          <tbody id="sessionsTbody">
+            <tr><td colspan="5" style="color:#64748b">暂无接待记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 店铺与预设 -->
+  <section id="tab-shop" class="panel">
+    <div class="card">
+      <h2>行业预设一键填充</h2>
+      <div id="presetGrid" class="preset-row"></div>
+      <div class="hint">点击预设会填充下方表单，并可勾选是否同时导入示例商品；确认无误后点击保存生效。</div>
+    </div>
+
+    <div class="card">
+      <h2>店铺基础信息</h2>
+      <div class="row-2">
+        <div class="field">
+          <label for="shopName">店名</label>
+          <input id="shopName" type="text" placeholder="例如：松果精品咖啡">
+        </div>
+        <div class="field">
+          <label for="statusLabel">待机屏状态标签</label>
+          <input id="statusLabel" type="text" placeholder="例如：营业中">
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="businessHours">营业时间</label>
+          <input id="businessHours" type="text" placeholder="例如：09:00 - 21:00">
+        </div>
+        <div class="field">
+          <label for="voiceName">接待音色</label>
+          <input id="voiceName" type="text" placeholder="builtin:zh-female-bright">
+        </div>
+      </div>
+      <div class="field">
+        <label for="welcomeMessage">欢迎语</label>
+        <textarea id="welcomeMessage" placeholder="您好，欢迎光临，请问有什么可以帮您？"></textarea>
+      </div>
+      <div class="field">
+        <label for="shopAddress">门店地址 / 补充说明</label>
+        <input id="shopAddress" type="text" placeholder="例如：一楼沿街铺面，支持微信/支付宝">
+      </div>
+      <div class="field">
+        <label for="wifiInfo">Wi-Fi 信息（可选，兼容旧字段）</label>
+        <input id="wifiInfo" type="text" placeholder="例如：SSID / 密码">
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="wifiSsid">Wi-Fi 名称（SSID）</label>
+          <input id="wifiSsid" type="text" placeholder="例如：Shop-Guest-WiFi">
+        </div>
+        <div class="field">
+          <label for="wifiPassword">Wi-Fi 密码</label>
+          <input id="wifiPassword" type="text" placeholder="留空表示无密码">
+        </div>
+      </div>
+      <div class="field">
+        <label for="faqText">常见问题 FAQ（供 AI 准确应答）</label>
+        <textarea id="faqText" placeholder="停车说明、预约规则、售后政策等"></textarea>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" id="btnSaveShop">保存店铺设置并同步</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>老板微信二维码（待机屏右侧展示）</h2>
+      <input id="qrFileInput" type="file" accept="image/png">
+      <div class="hint">仅支持 PNG 格式，最大 2 MB。上传后自动更新板端 data/owner_qr.png。</div>
+      <div class="actions">
+        <button class="btn" id="btnUploadQr">上传二维码</button>
+      </div>
+      <div class="qr-preview" id="qrPreviewBox">尚未上传二维码</div>
+    </div>
+  </section>
+
+  <!-- 商品与 OCR -->
+  <section id="tab-catalog" class="panel">
+    <div class="card">
+      <h2>拍照上传价目表 OCR 建库</h2>
+      <div class="row-2">
+        <div class="field">
+          <label for="ocrFileInput">选择或拍摄价目表图片</label>
+          <input id="ocrFileInput" type="file" accept="image/*" capture="environment">
+        </div>
+        <div class="field">
+          <label for="ocrModel">OCR 模型</label>
+          <select id="ocrModel">
+            <option value="MiniCPM-V-4.7">MiniCPM-V-4.7</option>
+            <option value="MiniCPM-OCR-1.0">MiniCPM-OCR-1.0</option>
+          </select>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" id="btnRunOcr">开始识别并预览</button>
+        <button class="btn" id="btnSaveOcrBatch" style="display:none">将识别结果全部入库</button>
+      </div>
+      <div class="hint" id="ocrHint">需要环境变量或后台配置 MODELBEST_API_KEY；识别结果可核对后再入库。</div>
+      <div id="ocrPreviewWrap" class="table-wrap" style="margin-top:10px;display:none">
+        <table>
+          <thead><tr><th>名称</th><th>分类</th><th>价格</th><th>状态</th><th>卖点</th></tr></thead>
+          <tbody id="ocrPreviewTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>新增 / 编辑商品</h2>
+      <input id="itemId" type="hidden">
+      <div class="row-2">
+        <div class="field">
+          <label for="itemName">商品名称 *</label>
+          <input id="itemName" type="text" placeholder="例如：美式咖啡">
+        </div>
+        <div class="field">
+          <label for="itemAliases">别名（逗号分隔）</label>
+          <input id="itemAliases" type="text" placeholder="例如：冰美式,黑咖啡">
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="itemCategory">分类</label>
+          <input id="itemCategory" type="text" placeholder="例如：咖啡">
+        </div>
+        <div class="field">
+          <label for="itemPrice">价格</label>
+          <input id="itemPrice" type="text" placeholder="例如：22元 / 待确认">
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="itemStock">库存状态</label>
+          <select id="itemStock">
+            <option value="在售">在售</option>
+            <option value="紧张">紧张</option>
+            <option value="售罄">售罄</option>
+            <option value="待确认">待确认</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="itemHighlights">卖点 / 备注</label>
+          <input id="itemHighlights" type="text" placeholder="例如：可选热/冰，中浅烘">
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" id="btnSaveItem">保存商品</button>
+        <button class="btn" id="btnResetItem">清空表单</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>当前商品库</h2>
+      <div class="field">
+        <input id="catalogSearch" type="text" placeholder="输入名称、别名或分类过滤...">
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>名称</th><th>分类</th><th>价格</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody id="catalogTbody">
+            <tr><td colspan="5" style="color:#64748b">暂无商品数据</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 通知与硬件 -->
+  <section id="tab-notify" class="panel">
+    <div class="card">
+      <h2>老板通知 Webhook 配置</h2>
+      <div class="field">
+        <label for="notifyChannel">默认主通知通道</label>
+        <select id="notifyChannel">
+          <option value="feishu">飞书机器人</option>
+          <option value="wecom">企业微信机器人</option>
+          <option value="dingtalk">钉钉机器人</option>
+          <option value="webhook">通用 HTTP Webhook</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="feishuUrl">飞书 Webhook URL</label>
+        <input id="feishuUrl" type="url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/...">
+      </div>
+      <div class="field">
+        <label for="wecomUrl">企业微信 Webhook URL</label>
+        <input id="wecomUrl" type="url" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
+      </div>
+      <div class="field">
+        <label for="dingtalkUrl">钉钉 Webhook URL</label>
+        <input id="dingtalkUrl" type="url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=...">
+      </div>
+      <div class="field">
+        <label for="genericWebhookUrl">通用 Webhook URL</label>
+        <input id="genericWebhookUrl" type="url" placeholder="https://example.com/hook">
+      </div>
+      <div class="field">
+        <label for="ocrApiKey">MAP API Key（仅用于后台 OCR，可留空使用环境变量）</label>
+        <input id="ocrApiKey" type="password" placeholder="留空则保留现有值或环境变量 MODELBEST_API_KEY">
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" id="btnSaveNotify">保存配置</button>
+        <button class="btn" id="btnTestNotify">发送测试通知</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>设备音量与唤醒阈值</h2>
+      <div class="field">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input id="autoWakeEnabled" type="checkbox" checked>
+          启用近距人形自动唤醒（关闭后仅支持触屏或手动触发）
+        </label>
+      </div>
+      <div class="field">
+        <label for="outputVolume">输出音量（0 - 100）</label>
+        <div class="range-row">
+          <input id="outputVolume" type="range" min="0" max="100" step="1" value="80">
+          <span class="range-val" id="outputVolumeVal">80%</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="minBoxRatio">唤醒灵敏度（近距人形面积占比阈值，越小越灵敏）</label>
+        <div class="range-row">
+          <input id="minBoxRatio" type="range" min="0.05" max="0.40" step="0.01" value="0.12">
+          <span class="range-val" id="minBoxRatioVal">0.12</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="holdSeconds">连续停留确认时间（秒）</label>
+        <div class="range-row">
+          <input id="holdSeconds" type="range" min="0.5" max="5.0" step="0.1" value="1.5">
+          <span class="range-val" id="holdSecondsVal">1.5s</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="idleTimeoutSec">静音自动结束超时（秒）</label>
+        <div class="range-row">
+          <input id="idleTimeoutSec" type="range" min="15" max="120" step="5" value="35">
+          <span class="range-val" id="idleTimeoutSecVal">35s</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="maxDurationSec">单次接待硬上限时长（秒）</label>
+        <div class="range-row">
+          <input id="maxDurationSec" type="range" min="60" max="300" step="10" value="180">
+          <span class="range-val" id="maxDurationSecVal">180s</span>
+        </div>
+      </div>
+      <div class="field" style="border-top:1px solid var(--line);padding-top:12px;margin-top:12px;">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input id="agenthandMcpEnabled" type="checkbox">
+          预留：启用 AgentHand Streamable HTTP MCP 扩展
+        </label>
+      </div>
+      <div class="field">
+        <label for="agenthandMcpUrl">AgentHand MCP 服务地址（可选）</label>
+        <input id="agenthandMcpUrl" type="url" placeholder="http://127.0.0.1:8090/mcp">
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" id="btnSaveHardware">保存设备参数并同步</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+(function() {
+  var state = { settings: {}, presets: [], catalog: [], leads: [], sessions: [] };
+  var pendingOcrItems = [];
+
+  function $(id) { return document.getElementById(id); }
+
+  function showToast(msg, kind) {
+    var el = $('toast');
+    el.textContent = msg;
+    el.className = 'toast show' + (kind ? ' ' + kind : '');
+    clearTimeout(el._timer);
+    el._timer = setTimeout(function() { el.className = 'toast'; }, 2800);
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function apiJson(url, opts) {
+    opts = opts || {};
+    opts.headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
+    return fetch(url, opts).then(function(res) {
+      return res.json().then(function(data) {
+        if (!res.ok) {
+          throw new Error(data.error || ('请求失败: HTTP ' + res.status));
+        }
+        return data;
+      });
+    });
+  }
+
+  function bindTabs() {
+    var btns = document.querySelectorAll('.tab-btn');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function() {
+        var target = this.getAttribute('data-tab');
+        for (var j = 0; j < btns.length; j++) btns[j].classList.remove('active');
+        this.classList.add('active');
+        var panels = document.querySelectorAll('.panel');
+        for (var k = 0; k < panels.length; k++) panels[k].classList.remove('active');
+        $('tab-' + target).classList.add('active');
+      });
+    }
+  }
+
+  function bindSliders() {
+    $('outputVolume').addEventListener('input', function() {
+      $('outputVolumeVal').textContent = this.value + '%';
+    });
+    $('minBoxRatio').addEventListener('input', function() {
+      $('minBoxRatioVal').textContent = Number(this.value).toFixed(2);
+    });
+    $('holdSeconds').addEventListener('input', function() {
+      $('holdSecondsVal').textContent = Number(this.value).toFixed(1) + 's';
+    });
+    $('idleTimeoutSec').addEventListener('input', function() {
+      $('idleTimeoutSecVal').textContent = this.value + 's';
+    });
+    $('maxDurationSec').addEventListener('input', function() {
+      $('maxDurationSecVal').textContent = this.value + 's';
+    });
+  }
+
+  function isTruthy(val, fallback) {
+    if (val === undefined || val === null || val === '') return fallback;
+    if (typeof val === 'boolean') return val;
+    var s = String(val).trim().toLowerCase();
+    return s === '1' || s === 'true' || s === 'yes' || s === 'on';
+  }
+
+  function fillSettingsForm(s) {
+    $('shopName').value = s.shop_name || '';
+    $('statusLabel').value = s.shop_status || s.status_label || '营业中';
+    $('businessHours').value = s.open_hours || s.business_hours || '';
+    $('voiceName').value = s.voice || 'builtin:zh-female-bright';
+    $('welcomeMessage').value = s.welcome_msg || s.welcome_message || '';
+    $('shopAddress').value = s.address || '';
+    $('wifiInfo').value = s.wifi_info || '';
+    $('wifiSsid').value = s.wifi_ssid || '';
+    $('wifiPassword').value = s.wifi_password || '';
+    $('faqText').value = s.faq || '';
+
+    $('notifyChannel').value = s.notify_channel || 'feishu';
+    $('feishuUrl').value = s.feishu_webhook || s.feishu_webhook_url || '';
+    $('wecomUrl').value = s.wecom_webhook || s.wecom_webhook_url || '';
+    $('dingtalkUrl').value = s.dingtalk_webhook || s.dingtalk_webhook_url || '';
+    $('genericWebhookUrl').value = s.generic_webhook || s.webhook_webhook_url || '';
+
+    $('autoWakeEnabled').checked = isTruthy(s.auto_wake_enabled, true);
+    var vol = s.output_volume != null ? Number(s.output_volume) : 80;
+    var ratio = s.min_box_ratio != null ? Number(s.min_box_ratio) : 0.12;
+    var hold = s.hold_seconds != null ? Number(s.hold_seconds) : 1.5;
+    var idle = s.idle_timeout != null ? Number(s.idle_timeout) : (s.idle_timeout_sec != null ? Number(s.idle_timeout_sec) : 35);
+    var maxDur = s.max_duration != null ? Number(s.max_duration) : (s.max_duration_sec != null ? Number(s.max_duration_sec) : 180);
+    $('outputVolume').value = vol;
+    $('outputVolumeVal').textContent = vol + '%';
+    $('minBoxRatio').value = ratio;
+    $('minBoxRatioVal').textContent = ratio.toFixed(2);
+    $('holdSeconds').value = hold;
+    $('holdSecondsVal').textContent = hold.toFixed(1) + 's';
+    $('idleTimeoutSec').value = idle;
+    $('idleTimeoutSecVal').textContent = idle + 's';
+    $('maxDurationSec').value = maxDur;
+    $('maxDurationSecVal').textContent = maxDur + 's';
+    $('agenthandMcpEnabled').checked = isTruthy(s.agenthand_mcp_enabled, false);
+    $('agenthandMcpUrl').value = s.agenthand_mcp_url || '';
+
+    $('headerTitle').textContent = (s.shop_name ? s.shop_name + ' - ' : '') + 'DeskGreeter 管理台';
+  }
+
+  function renderPresets(presets) {
+    var grid = $('presetGrid');
+    if (!presets || !presets.length) {
+      grid.innerHTML = '<div class="hint">暂无可用预设</div>';
+      return;
+    }
+    grid.innerHTML = presets.map(function(p) {
+      return '<button type="button" class="preset-btn" data-id="' + escapeHtml(p.id) + '">' +
+        '<strong>' + escapeHtml(p.label || p.name || p.id) + '</strong>' +
+        '<span>' + escapeHtml(p.description || p.status_label || '') + '</span></button>';
+    }).join('');
+    var btns = grid.querySelectorAll('.preset-btn');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].addEventListener('click', function() {
+        var pid = this.getAttribute('data-id');
+        applyPreset(pid);
+      });
+    }
+  }
+
+  function applyPreset(pid) {
+    var p = (state.presets || []).find(function(x) { return x.id === pid; });
+    if (!p) return;
+    $('shopName').value = p.shop_name || '';
+    $('statusLabel').value = p.status_label || '营业中';
+    $('businessHours').value = p.business_hours || '';
+    $('voiceName').value = p.voice || 'builtin:zh-female-bright';
+    $('welcomeMessage').value = p.welcome_message || '';
+    $('faqText').value = p.faq || '';
+    showToast('已填充预设：' + (p.label || p.name || pid) + '，点击保存生效');
+  }
+
+  function renderCatalog(items, filterText) {
+    var q = (filterText || '').trim().toLowerCase();
+    var filtered = (items || []).filter(function(it) {
+      if (!q) return true;
+      var hay = [it.name, it.aliases, it.category, it.highlights].join(' ').toLowerCase();
+      return hay.indexOf(q) !== -1;
+    });
+    var tb = $('catalogTbody');
+    if (!filtered.length) {
+      tb.innerHTML = '<tr><td colspan="5" style="color:#64748b">无匹配商品</td></tr>';
+      return;
+    }
+    tb.innerHTML = filtered.map(function(it) {
+      var cls = it.stock_status === '售罄' ? 'err' : (it.stock_status === '紧张' ? 'warn' : 'ok');
+      return '<tr>' +
+        '<td><strong>' + escapeHtml(it.name) + '</strong><div class="hint">' + escapeHtml(it.aliases || '') + '</div></td>' +
+        '<td>' + escapeHtml(it.category || '通用') + '</td>' +
+        '<td>' + escapeHtml(it.price || '待确认') + '</td>' +
+        '<td><span class="tag ' + cls + '">' + escapeHtml(it.stock_status || '在售') + '</span></td>' +
+        '<td><button class="btn" data-edit="' + escapeHtml(it.id) + '">编辑</button> ' +
+        '<button class="btn btn-danger" data-del="' + escapeHtml(it.id) + '">删除</button></td>' +
+        '</tr>';
+    }).join('');
+
+    var edits = tb.querySelectorAll('[data-edit]');
+    for (var i = 0; i < edits.length; i++) {
+      edits[i].addEventListener('click', function() {
+        var id = this.getAttribute('data-edit');
+        var found = state.catalog.find(function(x) { return String(x.id) === String(id); });
+        if (!found) return;
+        $('itemId').value = found.id;
+        $('itemName').value = found.name || '';
+        $('itemAliases').value = found.aliases || '';
+        $('itemCategory').value = found.category || '';
+        $('itemPrice').value = found.price || '';
+        $('itemStock').value = found.stock_status || '在售';
+        $('itemHighlights').value = found.highlights || '';
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    }
+    var dels = tb.querySelectorAll('[data-del]');
+    for (var j = 0; j < dels.length; j++) {
+      dels[j].addEventListener('click', function() {
+        var id = this.getAttribute('data-del');
+        if (!confirm('确认删除该商品？')) return;
+        apiJson('/api/catalog?id=' + encodeURIComponent(id), { method: 'DELETE' })
+          .then(function() { showToast('已删除商品', 'ok'); loadState(); })
+          .catch(function(e) { showToast(e.message, 'err'); });
+      });
+    }
+  }
+
+  function renderDashboard(data) {
+    var st = data.stats || {};
+    $('statSessions').textContent = st.sessions_count != null ? st.sessions_count : (st.sessions_today != null ? st.sessions_today : 0);
+    $('statLeads').textContent = st.leads_count != null ? st.leads_count : (st.leads_today != null ? st.leads_today : 0);
+    var avg = st.avg_duration_sec != null ? Math.round(st.avg_duration_sec) : 0;
+    $('statAvgDur').textContent = avg + 's';
+    $('statCatalog').textContent = st.catalog_enabled != null ? st.catalog_enabled : (data.catalog || []).length;
+
+    var rt = data.runtime || {};
+    var pill = $('runtimeStatus');
+    if (rt.active) {
+      pill.textContent = '接待中';
+      pill.className = 'status-pill active';
+    } else {
+      pill.textContent = '待机中';
+      pill.className = 'status-pill';
+    }
+    $('syncHint').textContent = rt.pending_sync
+      ? '配置状态：存在待同步变更（当前接待结束后自动写入）'
+      : '配置状态：已同步';
+
+    var leads = data.recent_leads || [];
+    $('leadsTbody').innerHTML = leads.length ? leads.map(function(l) {
+      var ntag = l.notified ? '<span class="tag ok">已通知</span>' : '<span class="tag warn">未通知</span>';
+      return '<tr><td>' + escapeHtml((l.created_at || '').slice(5, 19)) + '</td>' +
+        '<td>' + escapeHtml(l.visitor_name || '') + '</td>' +
+        '<td>' + escapeHtml(l.contact || '') + '</td>' +
+        '<td>' + escapeHtml(l.intent || '') + '</td>' +
+        '<td>' + ntag + '</td></tr>';
+    }).join('') : '<tr><td colspan="5" style="color:#64748b">暂无留资记录</td></tr>';
+
+    var sess = data.recent_sessions || [];
+    $('sessionsTbody').innerHTML = sess.length ? sess.map(function(s) {
+      return '<tr><td>' + escapeHtml((s.started_at || '').slice(5, 19)) + '</td>' +
+        '<td>' + escapeHtml(s.trigger_type || '') + '</td>' +
+        '<td>' + escapeHtml(Math.round(Number(s.duration_sec || 0)) + 's') + '</td>' +
+        '<td>' + escapeHtml(s.end_reason || '') + '</td>' +
+        '<td>' + escapeHtml(s.summary || '') + '</td></tr>';
+    }).join('') : '<tr><td colspan="5" style="color:#64748b">暂无接待记录</td></tr>';
+
+    var qrBox = $('qrPreviewBox');
+    if (data.has_qrcode) {
+      qrBox.innerHTML = '<img src="/api/qrcode.png?t=' + Date.now() + '" alt="老板微信二维码">';
+    } else {
+      qrBox.textContent = '尚未上传二维码';
+    }
+  }
+
+  function loadState() {
+    return apiJson('/api/state').then(function(data) {
+      state = data;
+      fillSettingsForm(data.settings || {});
+      renderPresets(data.presets || []);
+      renderCatalog(data.catalog || [], $('catalogSearch').value);
+      renderDashboard(data);
+    }).catch(function(e) {
+      showToast('加载状态失败: ' + e.message, 'err');
+    });
+  }
+
+  function collectSettings() {
+    var statusVal = $('statusLabel').value.trim() || '营业中';
+    var hoursVal = $('businessHours').value.trim();
+    var welcomeVal = $('welcomeMessage').value.trim();
+    var idleVal = Number($('idleTimeoutSec').value);
+    var maxDurVal = Number($('maxDurationSec').value);
+    var payload = {
+      shop_name: $('shopName').value.trim(),
+      shop_status: statusVal,
+      status_label: statusVal,
+      open_hours: hoursVal,
+      business_hours: hoursVal,
+      voice: $('voiceName').value.trim() || 'builtin:zh-female-bright',
+      welcome_msg: welcomeVal,
+      welcome_message: welcomeVal,
+      address: $('shopAddress').value.trim(),
+      wifi_info: $('wifiInfo').value.trim(),
+      wifi_ssid: $('wifiSsid').value.trim(),
+      wifi_password: $('wifiPassword').value.trim(),
+      faq: $('faqText').value.trim(),
+      notify_channel: $('notifyChannel').value,
+      feishu_webhook_url: $('feishuUrl').value.trim(),
+      wecom_webhook_url: $('wecomUrl').value.trim(),
+      dingtalk_webhook_url: $('dingtalkUrl').value.trim(),
+      webhook_webhook_url: $('genericWebhookUrl').value.trim(),
+      feishu_webhook: $('feishuUrl').value.trim(),
+      wecom_webhook: $('wecomUrl').value.trim(),
+      dingtalk_webhook: $('dingtalkUrl').value.trim(),
+      generic_webhook: $('genericWebhookUrl').value.trim(),
+      auto_wake_enabled: $('autoWakeEnabled').checked,
+      output_volume: Number($('outputVolume').value),
+      min_box_ratio: Number($('minBoxRatio').value),
+      hold_seconds: Number($('holdSeconds').value),
+      idle_timeout: idleVal,
+      idle_timeout_sec: idleVal,
+      max_duration: maxDurVal,
+      max_duration_sec: maxDurVal,
+      agenthand_mcp_enabled: $('agenthandMcpEnabled').checked,
+      agenthand_mcp_url: $('agenthandMcpUrl').value.trim()
+    };
+    var ocrKey = $('ocrApiKey').value.trim();
+    if (ocrKey) payload.ocr_api_key = ocrKey;
+    return payload;
+  }
+
+  function saveSettings() {
+    apiJson('/api/settings', { method: 'POST', body: JSON.stringify(collectSettings()) })
+      .then(function(res) {
+        $('ocrApiKey').value = '';
+        var msg = res.sync_status === 'deferred'
+          ? '已保存（当前接待中，结束时自动同步）'
+          : '设置已保存并同步';
+        showToast(msg, 'ok');
+        loadState();
+      })
+      .catch(function(e) { showToast(e.message, 'err'); });
+  }
+
+  function resetItemForm() {
+    $('itemId').value = '';
+    $('itemName').value = '';
+    $('itemAliases').value = '';
+    $('itemCategory').value = '';
+    $('itemPrice').value = '';
+    $('itemStock').value = '在售';
+    $('itemHighlights').value = '';
+  }
+
+  function fileToDataUrl(file) {
+    return new Promise(function(resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function() { resolve(reader.result); };
+      reader.onerror = function() { reject(new Error('读取文件失败')); };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function init() {
+    bindTabs();
+    bindSliders();
+    $('btnRefresh').addEventListener('click', loadState);
+    $('btnSaveShop').addEventListener('click', saveSettings);
+    $('btnSaveNotify').addEventListener('click', saveSettings);
+    $('btnSaveHardware').addEventListener('click', saveSettings);
+    $('btnResetItem').addEventListener('click', resetItemForm);
+    $('catalogSearch').addEventListener('input', function() {
+      renderCatalog(state.catalog || [], this.value);
+    });
+
+    $('btnSaveItem').addEventListener('click', function() {
+      var name = $('itemName').value.trim();
+      if (!name) { showToast('请填写商品名称', 'err'); return; }
+      var body = {
+        name: name,
+        aliases: $('itemAliases').value.trim(),
+        category: $('itemCategory').value.trim() || '通用',
+        price: $('itemPrice').value.trim() || '待确认',
+        stock_status: $('itemStock').value,
+        highlights: $('itemHighlights').value.trim()
+      };
+      var idVal = $('itemId').value.trim();
+      if (idVal) body.id = Number(idVal);
+      apiJson('/api/catalog', { method: 'POST', body: JSON.stringify(body) })
+        .then(function() { showToast('商品已保存', 'ok'); resetItemForm(); loadState(); })
+        .catch(function(e) { showToast(e.message, 'err'); });
+    });
+
+    $('btnUploadQr').addEventListener('click', function() {
+      var f = $('qrFileInput').files[0];
+      if (!f) { showToast('请先选择 PNG 二维码文件', 'err'); return; }
+      fileToDataUrl(f).then(function(dataUrl) {
+        return apiJson('/api/qrcode', { method: 'POST', body: JSON.stringify({ image_base64: dataUrl }) });
+      }).then(function() {
+        showToast('二维码上传成功', 'ok');
+        loadState();
+      }).catch(function(e) { showToast(e.message, 'err'); });
+    });
+
+    $('btnTestNotify').addEventListener('click', function() {
+      var payload = { channel: $('notifyChannel').value };
+      apiJson('/api/notify/test', { method: 'POST', body: JSON.stringify(payload) })
+        .then(function(res) {
+          if (res.ok) showToast('测试通知发送成功 (' + (res.channel || '') + ')', 'ok');
+          else showToast('通知失败: ' + (res.detail || res.error || '未知错误'), 'err');
+        })
+        .catch(function(e) { showToast(e.message, 'err'); });
+    });
+
+    $('btnRunOcr').addEventListener('click', function() {
+      var f = $('ocrFileInput').files[0];
+      if (!f) { showToast('请先选择价目表图片', 'err'); return; }
+      $('ocrHint').textContent = '正在识别图片，请稍候...';
+      fileToDataUrl(f).then(function(dataUrl) {
+        return apiJson('/api/catalog/ocr_import', {
+          method: 'POST',
+          body: JSON.stringify({ image_base64: dataUrl, model: $('ocrModel').value, save: false })
+        });
+      }).then(function(res) {
+        pendingOcrItems = res.items || [];
+        $('ocrHint').textContent = '识别成功，共 ' + pendingOcrItems.length + ' 条商品，核对后可一键入库。';
+        $('ocrPreviewTbody').innerHTML = pendingOcrItems.map(function(it) {
+          return '<tr><td>' + escapeHtml(it.name) + '</td><td>' + escapeHtml(it.category) +
+            '</td><td>' + escapeHtml(it.price) + '</td><td>' + escapeHtml(it.stock_status) +
+            '</td><td>' + escapeHtml(it.highlights) + '</td></tr>';
+        }).join('');
+        $('ocrPreviewWrap').style.display = 'block';
+        $('btnSaveOcrBatch').style.display = pendingOcrItems.length ? 'inline-flex' : 'none';
+      }).catch(function(e) {
+        $('ocrHint').textContent = '识别失败：' + e.message;
+        showToast(e.message, 'err');
+      });
+    });
+
+    $('btnSaveOcrBatch').addEventListener('click', function() {
+      if (!pendingOcrItems.length) return;
+      apiJson('/api/catalog', { method: 'POST', body: JSON.stringify({ items: pendingOcrItems }) })
+        .then(function(res) {
+          showToast('已入库 ' + (res.count || pendingOcrItems.length) + ' 条商品', 'ok');
+          pendingOcrItems = [];
+          $('btnSaveOcrBatch').style.display = 'none';
+          $('ocrPreviewWrap').style.display = 'none';
+          loadState();
+        })
+        .catch(function(e) { showToast(e.message, 'err'); });
+    });
+
+    loadState();
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def _extract_png_bytes(body: bytes, content_type: str) -> bytes:
+    """从原始 image/png 或 JSON {image_base64} 中提取并校验 PNG 二进制。"""
+    ctype = (content_type or "").lower()
+    if "application/json" in ctype or body.lstrip().startswith(b"{"):
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("JSON 请求体解析失败") from exc
+        if not isinstance(payload, dict):
+            raise ValueError("JSON 请求体必须为对象")
+        raw_b64 = str(payload.get("image_base64") or payload.get("data") or "").strip()
+        if raw_b64.startswith("data:"):
+            m = re.match(r"^data:image/png;base64,(.+)$", raw_b64, flags=re.DOTALL | re.IGNORECASE)
+            if not m:
+                raise ValueError("仅支持 PNG 格式的 base64 图片（data:image/png;base64,...）")
+            raw_b64 = m.group(1).strip()
+        compact = re.sub(r"\s+", "", raw_b64)
+        if not compact:
+            raise ValueError("二维码图片数据为空")
+        try:
+            png_bytes = base64.b64decode(compact, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("二维码 Base64 编码无效") from exc
+    else:
+        png_bytes = body
+
+    if not png_bytes:
+        raise ValueError("二维码文件为空")
+    if len(png_bytes) > MAX_QR_BYTES:
+        raise ValueError(f"二维码文件过大，最大支持 {MAX_QR_BYTES // (1024 * 1024)} MB")
+    if not png_bytes.startswith(PNG_MAGIC):
+        raise ValueError("文件头校验失败：仅接受有效的 PNG 图片文件")
+    return png_bytes
+
+
+def _atomic_write_bytes(target_path: Path, data: bytes) -> None:
+    """原子写入二进制文件，防止写入中断导致文件损坏。"""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_suffix(target_path.suffix + ".tmp")
+    with open(tmp_path, "wb") as fp:
+        fp.write(data)
+        fp.flush()
+        os.fsync(fp.fileno())
+    os.replace(tmp_path, target_path)
+
+
+class WebAppContext:
+    """Web 服务运行时上下文，集中封装存储、通知、配置同步与监督器回调。"""
+
+    def __init__(
+        self,
+        storage: Any,
+        notifier: Any = None,
+        presets_module: Any = None,
+        config_sync_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        on_end_session: Optional[Callable[[str], None]] = None,
+        is_active_fn: Optional[Callable[[], bool]] = None,
+        pending_sync_fn: Optional[Callable[[], bool]] = None,
+        get_session_id_fn: Optional[Callable[[], Optional[int]]] = None,
+        data_dir: Optional[Path] = None,
+        ocr_api_key: Optional[str] = None,
+        ocr_base_url: Optional[str] = None,
+    ) -> None:
+        self.storage = storage
+        self.notifier = notifier
+        self.presets_module = presets_module
+        self.config_sync_fn = config_sync_fn
+        self.on_end_session = on_end_session
+        self.is_active_fn = is_active_fn or (lambda: False)
+        self.pending_sync_fn = pending_sync_fn or (lambda: False)
+        self.get_session_id_fn = get_session_id_fn or (lambda: None)
+        self.data_dir = Path(data_dir) if data_dir else Path("data")
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.qr_path = self.data_dir / "owner_qr.png"
+        self.ocr_api_key = ocr_api_key
+        self.ocr_base_url = ocr_base_url
+        self._lock = threading.Lock()
+        self.pending_sync = False
+
+    def list_presets(self) -> List[Dict[str, Any]]:
+        """兼容获取 4 套行业预设列表。"""
+        mod = self.presets_module
+        if mod is None:
+            return []
+        if hasattr(mod, "list_presets"):
+            return list(mod.list_presets())
+        if hasattr(mod, "PRESETS") and isinstance(mod.PRESETS, dict):
+            result = []
+            for pid, pval in mod.PRESETS.items():
+                if isinstance(pval, dict):
+                    entry = dict(pval)
+                    entry.setdefault("id", pid)
+                    result.append(entry)
+            return result
+        return []
+
+    def get_settings(self) -> Dict[str, Any]:
+        """读取店铺设置字典（隐藏敏感 API Key 明文）。"""
+        settings = dict(self.get_raw_settings())
+        if settings.get("ocr_api_key"):
+            settings["has_ocr_api_key"] = True
+            settings["ocr_api_key"] = ""
+        else:
+            settings["has_ocr_api_key"] = bool(
+                self.ocr_api_key or os.environ.get("MODELBEST_API_KEY")
+            )
+        return settings
+
+    def get_raw_settings(self) -> Dict[str, Any]:
+        """读取原始设置（供内部调用 OCR 与通知使用）。"""
+        if hasattr(self.storage, "get_all_settings"):
+            return dict(self.storage.get_all_settings() or {})
+        return dict(self.storage.get_settings() or {})
+
+    def list_catalog(self) -> List[Dict[str, Any]]:
+        """兼容读取商品列表。"""
+        if hasattr(self.storage, "list_catalog_items"):
+            return list(self.storage.list_catalog_items(enabled_only=False) or [])
+        return list(self.storage.list_catalog() or [])
+
+    def save_catalog_item(self, item: Dict[str, Any]) -> int:
+        """新增或更新单条商品记录，返回商品 ID。"""
+        raw_id = item.get("id")
+        fields = {
+            "name": str(item.get("name") or "").strip(),
+            "aliases": str(item.get("aliases") or "").strip(),
+            "category": str(item.get("category") or "").strip(),
+            "price": str(item.get("price") or "").strip(),
+            "stock_status": str(item.get("stock_status") or "在售").strip(),
+            "highlights": str(item.get("highlights") or "").strip(),
+            "enabled": bool(item.get("enabled", True)),
+        }
+        if not fields["name"]:
+            raise ValueError("商品名称 name 不能为空")
+        if hasattr(self.storage, "upsert_catalog_item"):
+            res = self.storage.upsert_catalog_item(item)
+            return int(res["id"] if isinstance(res, dict) else res)
+        if raw_id is not None and str(raw_id).strip().isdigit():
+            updated = self.storage.update_catalog_item(int(raw_id), **fields)
+            if updated is not None:
+                return int(updated["id"])
+        created = self.storage.add_catalog_item(**fields)
+        return int(created["id"] if isinstance(created, dict) else created)
+
+    def save_settings(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        """保存设置并调用 safe_sync 策略。"""
+        allowed_keys = {
+            "shop_name",
+            "shop_status",
+            "status_label",
+            "open_hours",
+            "business_hours",
+            "voice",
+            "welcome_msg",
+            "welcome_message",
+            "address",
+            "wifi_info",
+            "wifi_ssid",
+            "wifi_password",
+            "faq",
+            "notify_channel",
+            "notify_webhook_url",
+            "feishu_webhook_url",
+            "wecom_webhook_url",
+            "dingtalk_webhook_url",
+            "webhook_webhook_url",
+            "feishu_webhook",
+            "wecom_webhook",
+            "dingtalk_webhook",
+            "generic_webhook",
+            "auto_wake_enabled",
+            "output_volume",
+            "min_box_ratio",
+            "hold_seconds",
+            "cooldown_seconds",
+            "idle_timeout",
+            "idle_timeout_sec",
+            "max_duration",
+            "max_duration_sec",
+            "agenthand_mcp_enabled",
+            "agenthand_mcp_url",
+            "ocr_api_key",
+            "ocr_base_url",
+            "ocr_model",
+        }
+        clean: Dict[str, Any] = {}
+        for k, v in updates.items():
+            if k not in allowed_keys:
+                continue
+            if k in ("output_volume", "idle_timeout", "idle_timeout_sec", "max_duration", "max_duration_sec"):
+                try:
+                    clean[k] = str(int(float(v)))
+                except (TypeError, ValueError):
+                    raise ValueError(f"参数 {k} 必须为整数")
+            elif k in ("min_box_ratio", "hold_seconds", "cooldown_seconds"):
+                try:
+                    clean[k] = str(float(v))
+                except (TypeError, ValueError):
+                    raise ValueError(f"参数 {k} 必须为数字")
+            elif k in ("auto_wake_enabled", "agenthand_mcp_enabled"):
+                if isinstance(v, bool):
+                    clean[k] = "true" if v else "false"
+                else:
+                    clean[k] = "true" if str(v).strip().lower() in ("1", "true", "yes", "on") else "false"
+            else:
+                clean[k] = "" if v is None else str(v).strip()
+
+        # 双向同步 PRD 键名与兼容别名，保证 board_ui / o5_config_gen / main.py 读取一致
+        alias_pairs = (
+            ("shop_status", "status_label"),
+            ("welcome_msg", "welcome_message"),
+            ("open_hours", "business_hours"),
+            ("idle_timeout", "idle_timeout_sec"),
+            ("max_duration", "max_duration_sec"),
+        )
+        for primary, legacy in alias_pairs:
+            if primary in clean and legacy not in clean:
+                clean[legacy] = clean[primary]
+            elif legacy in clean and primary not in clean:
+                clean[primary] = clean[legacy]
+
+        if hasattr(self.storage, "update_settings"):
+            self.storage.update_settings(clean)
+        else:
+            for k, v in clean.items():
+                self.storage.set_setting(k, v)
+
+        # 调用注入的配置安全同步函数
+        sync_status = "skipped"
+        merged = self.get_raw_settings()
+        if self.config_sync_fn is not None:
+            sync_res = self.config_sync_fn(merged)
+            if isinstance(sync_res, dict):
+                sync_status = str(sync_res.get("status") or ("deferred" if sync_res.get("pending") else "synced"))
+                self.pending_sync = bool(sync_res.get("pending", sync_status == "deferred"))
+            elif isinstance(sync_res, bool):
+                sync_status = "synced" if sync_res else "deferred"
+                self.pending_sync = not sync_res
+        elif self.is_active_fn():
+            sync_status = "deferred"
+            self.pending_sync = True
+        else:
+            sync_status = "saved_only"
+            self.pending_sync = False
+
+        return {"ok": True, "sync_status": sync_status, "settings": self.get_settings()}
+
+    def _resolve_webhook_url(self, settings: Dict[str, Any], channel: str) -> str:
+        """按通道解析 Webhook URL，兼容多种键名。"""
+        ch = (channel or "feishu").strip().lower()
+        candidates = [
+            settings.get(f"{ch}_webhook_url"),
+            settings.get(f"{ch}_webhook"),
+            settings.get("generic_webhook") if ch == "webhook" else None,
+            settings.get("notify_webhook_url"),
+        ]
+        for c in candidates:
+            val = str(c or "").strip()
+            if val:
+                return val
+        return ""
+
+    def _dispatch_notify(
+        self,
+        title: str,
+        message: str,
+        urgency: str = "normal",
+        dedup_key: str = "default",
+        channel: Optional[str] = None,
+        bypass_cooldown: bool = False,
+    ) -> Tuple[bool, str, str]:
+        """统一调度 notifier，返回 (ok, channel, detail)。"""
+        if self.notifier is None:
+            return False, channel or "none", "未配置通知器"
+        settings = self.get_raw_settings()
+        target_channel = (channel or settings.get("notify_channel") or "feishu").strip().lower()
+        webhook_url = self._resolve_webhook_url(settings, target_channel)
+        res = self.notifier.send(
+            channel=target_channel,
+            webhook_url=webhook_url,
+            title=title,
+            message=message,
+            urgency=urgency,
+            key=dedup_key,
+            bypass_cooldown=bypass_cooldown,
+        )
+        if isinstance(res, tuple) and len(res) == 3:
+            return bool(res[0]), str(res[1]), str(res[2])
+        if isinstance(res, dict):
+            return bool(res.get("ok")), str(res.get("channel", target_channel)), str(res.get("detail", ""))
+        return bool(res), target_channel, ""
+
+
+def _make_handler_class(ctx: WebAppContext):
+    """生成绑定上下文的 BaseHTTPRequestHandler 子类。"""
+
+    class GreeterRequestHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            # 保持日志简洁，不打印敏感 query/body
+            return
+
+        def _send_bytes(
+            self,
+            status: int,
+            payload: bytes,
+            content_type: str,
+            extra_headers: Optional[Dict[str, str]] = None,
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def _send_json(self, status: int, data: Dict[str, Any]) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self._send_bytes(status, raw, "application/json; charset=utf-8")
+
+        def _read_body(self, max_bytes: int = MAX_JSON_BODY_BYTES) -> bytes:
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None:
+                return b""
+            try:
+                length = int(raw_len)
+            except ValueError:
+                raise ValueError("Content-Length Header 无效")
+            if length < 0:
+                raise ValueError("Content-Length 不能为负数")
+            if length > max_bytes:
+                raise OverflowError(f"请求体超过大小限制（最大 {max_bytes} 字节）")
+            if length == 0:
+                return b""
+            return self.rfile.read(length)
+
+        def _read_json(self, max_bytes: int = MAX_JSON_BODY_BYTES) -> Dict[str, Any]:
+            raw = self._read_body(max_bytes=max_bytes)
+            if not raw or not raw.strip():
+                return {}
+            try:
+                parsed = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"无效的 JSON 请求体：{exc}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("JSON 请求体顶层必须为对象（{}）")
+            return parsed
+
+        def _handle_error(self, exc: Exception) -> None:
+            if isinstance(exc, OverflowError):
+                self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": str(exc)})
+            elif isinstance(exc, ValueError):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            else:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"ok": False, "error": f"服务器内部错误：{type(exc).__name__}"},
+                )
+
+        # ---------------------- GET 路由 ----------------------
+        def do_GET(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            try:
+                if path == "/" or path == "/index.html":
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        ADMIN_HTML.encode("utf-8"),
+                        "text/html; charset=utf-8",
+                    )
+                    return
+
+                if path == "/api/state":
+                    stats = ctx.storage.get_today_stats() if hasattr(ctx.storage, "get_today_stats") else {}
+                    catalog = ctx.list_catalog()
+                    leads = ctx.storage.list_recent_leads(limit=20) if hasattr(ctx.storage, "list_recent_leads") else []
+                    sessions = (
+                        ctx.storage.list_recent_sessions(limit=20)
+                        if hasattr(ctx.storage, "list_recent_sessions")
+                        else []
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "settings": ctx.get_settings(),
+                            "presets": ctx.list_presets(),
+                            "stats": stats,
+                            "catalog": catalog,
+                            "recent_leads": leads,
+                            "recent_sessions": sessions,
+                            "has_qrcode": ctx.qr_path.is_file(),
+                            "runtime": {
+                                "active": bool(ctx.is_active_fn()),
+                                "pending_sync": bool(ctx.pending_sync or ctx.pending_sync_fn()),
+                                "server_time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            },
+                        },
+                    )
+                    return
+
+                if path == "/api/catalog":
+                    q = (qs.get("q") or [""])[0].strip()
+                    if q and hasattr(ctx.storage, "search_catalog"):
+                        items = ctx.storage.search_catalog(q)
+                    else:
+                        items = ctx.list_catalog()
+                    self._send_json(HTTPStatus.OK, {"ok": True, "items": items, "count": len(items)})
+                    return
+
+                if path == "/api/qrcode.png":
+                    if not ctx.qr_path.is_file():
+                        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "尚未上传二维码"})
+                        return
+                    data = ctx.qr_path.read_bytes()
+                    self._send_bytes(HTTPStatus.OK, data, "image/png")
+                    return
+
+                if path == "/api/leads/export.csv":
+                    csv_text = ctx.storage.export_leads_csv()
+                    if not csv_text.startswith("\ufeff"):
+                        csv_text = "\ufeff" + csv_text
+                    raw = csv_text.encode("utf-8")
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        raw,
+                        "text/csv; charset=utf-8",
+                        extra_headers={
+                            "Content-Disposition": 'attachment; filename="leads.csv"',
+                        },
+                    )
+                    return
+
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
+            except Exception as exc:
+                self._handle_error(exc)
+
+        # ---------------------- POST 路由 ----------------------
+        def do_POST(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            try:
+                if path == "/api/settings":
+                    body = self._read_json()
+                    result = ctx.save_settings(body)
+                    self._send_json(HTTPStatus.OK, result)
+                    return
+
+                if path == "/api/catalog":
+                    body = self._read_json()
+                    if isinstance(body.get("items"), list):
+                        saved_ids = []
+                        for entry in body["items"]:
+                            if not isinstance(entry, dict) or not str(entry.get("name", "")).strip():
+                                continue
+                            saved_ids.append(ctx.save_catalog_item(entry))
+                        self._send_json(HTTPStatus.OK, {"ok": True, "count": len(saved_ids), "ids": saved_ids})
+                        return
+                    if not str(body.get("name", "")).strip():
+                        raise ValueError("商品名称 name 不能为空")
+                    item_id = ctx.save_catalog_item(body)
+                    self._send_json(HTTPStatus.OK, {"ok": True, "id": item_id})
+                    return
+
+                if path == "/api/catalog/ocr_import":
+                    body = self._read_json(max_bytes=MAX_UPLOAD_BODY_BYTES)
+                    img_b64 = str(body.get("image_base64") or "")
+                    if not img_b64:
+                        raise ValueError("缺少 image_base64 图片数据")
+                    raw_settings = ctx.get_raw_settings()
+                    api_key = (
+                        str(body.get("api_key") or "").strip()
+                        or raw_settings.get("ocr_api_key")
+                        or ctx.ocr_api_key
+                        or os.environ.get("MODELBEST_API_KEY")
+                    )
+                    base_url = (
+                        str(body.get("base_url") or "").strip()
+                        or raw_settings.get("ocr_base_url")
+                        or ctx.ocr_base_url
+                        or os.environ.get("MODELBEST_BASE_URL")
+                    )
+                    model = str(body.get("model") or raw_settings.get("ocr_model") or "").strip() or None
+                    ocr_res = ocr_importer.import_catalog_from_image(
+                        image_base64=img_b64,
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=model,
+                    )
+                    if not ocr_res.get("ok"):
+                        self._send_json(HTTPStatus.BAD_REQUEST, ocr_res)
+                        return
+                    if body.get("save"):
+                        ids = [ctx.save_catalog_item(it) for it in ocr_res["items"]]
+                        ocr_res["saved_ids"] = ids
+                    self._send_json(HTTPStatus.OK, ocr_res)
+                    return
+
+                if path == "/api/qrcode":
+                    raw = self._read_body(max_bytes=MAX_UPLOAD_BODY_BYTES)
+                    png_bytes = _extract_png_bytes(raw, self.headers.get("Content-Type", ""))
+                    _atomic_write_bytes(ctx.qr_path, png_bytes)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "size": len(png_bytes), "url": "/api/qrcode.png"},
+                    )
+                    return
+
+                if path == "/api/notify/test":
+                    body = self._read_json()
+                    channel = str(body.get("channel") or "").strip() or None
+                    shop_name = ctx.get_raw_settings().get("shop_name") or "DeskGreeter 门店"
+                    ok, used_channel, detail = ctx._dispatch_notify(
+                        title=f"[{shop_name}] 测试通知",
+                        message="这是一条来自 DeskGreeter 管理台的测试消息，收到说明通知通道工作正常。",
+                        urgency="normal",
+                        dedup_key="admin_test",
+                        channel=channel,
+                        bypass_cooldown=True,
+                    )
+                    status_code = HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST
+                    self._send_json(
+                        status_code,
+                        {"ok": ok, "channel": used_channel, "detail": detail},
+                    )
+                    return
+
+                # ---------------- 5 个 O5 HTTP 工具端点 ----------------
+                if path == "/api/tools/lookup_catalog":
+                    body = self._read_json()
+                    query = str(body.get("query") or "").strip()
+                    items = ctx.storage.search_catalog(query) if query else ctx.list_catalog()
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "query": query,
+                            "count": len(items),
+                            "items": items[:10],
+                            "note": "未找到的商品或价格为空的项目，请勿猜测，应引导扫码联系老板确认。"
+                            if not items
+                            else "请严格按以上数据库价格与库存答复，禁止臆造。",
+                        },
+                    )
+                    return
+
+                if path == "/api/tools/get_shop_info":
+                    _ = self._read_json()
+                    s = ctx.get_raw_settings()
+                    info = {
+                        "shop_name": s.get("shop_name", ""),
+                        "shop_status": s.get("shop_status") or s.get("status_label", "营业中"),
+                        "status_label": s.get("status_label") or s.get("shop_status", "营业中"),
+                        "open_hours": s.get("open_hours") or s.get("business_hours", ""),
+                        "business_hours": s.get("business_hours") or s.get("open_hours", ""),
+                        "address": s.get("address", ""),
+                        "wifi_info": s.get("wifi_info", ""),
+                        "wifi_ssid": s.get("wifi_ssid", ""),
+                        "wifi_password": s.get("wifi_password", ""),
+                        "welcome_msg": s.get("welcome_msg") or s.get("welcome_message", ""),
+                        "welcome_message": s.get("welcome_message") or s.get("welcome_msg", ""),
+                        "faq": s.get("faq", ""),
+                        "has_owner_qr": ctx.qr_path.is_file(),
+                    }
+                    self._send_json(HTTPStatus.OK, {"ok": True, "shop": info})
+                    return
+
+                if path == "/api/tools/save_lead":
+                    body = self._read_json()
+                    visitor_name = str(body.get("visitor_name") or "").strip()
+                    contact = str(body.get("contact") or "").strip()
+                    intent = str(body.get("intent") or "").strip()
+                    urgency = str(body.get("urgency") or "normal").strip() or "normal"
+                    if not contact and not visitor_name:
+                        raise ValueError("visitor_name 与 contact 至少需要填写一项")
+                    if not intent:
+                        intent = "到店咨询"
+
+                    lead_res = ctx.storage.add_lead(
+                        visitor_name=visitor_name or "未留名访客",
+                        contact=contact,
+                        intent=intent,
+                        urgency=urgency,
+                        session_id=ctx.get_session_id_fn(),
+                    )
+                    lead_id = int(lead_res["id"] if isinstance(lead_res, dict) else lead_res)
+                    ok, ch, detail = ctx._dispatch_notify(
+                        title=f"新访客留资：{visitor_name or '未留名'}",
+                        message=f"联系方式：{contact or '未提供'}\n咨询意向：{intent}\n紧急度：{urgency}",
+                        urgency=urgency,
+                        dedup_key=f"lead:{contact or visitor_name}",
+                        bypass_cooldown=False,
+                    )
+                    if hasattr(ctx.storage, "update_lead_notification"):
+                        ctx.storage.update_lead_notification(lead_id, ok, ch)
+                    elif hasattr(ctx.storage, "mark_lead_notified"):
+                        ctx.storage.mark_lead_notified(lead_id, ok, ch)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "lead_id": lead_id,
+                            "notified": ok,
+                            "notify_channel": ch,
+                            "notify_detail": detail,
+                        },
+                    )
+                    return
+
+                if path == "/api/tools/notify_owner":
+                    body = self._read_json()
+                    reason = str(body.get("reason") or "").strip()
+                    if not reason:
+                        raise ValueError("reason 不能为空")
+                    urgency = str(body.get("urgency") or "normal").strip() or "normal"
+                    visitor_name = str(body.get("visitor_name") or "").strip()
+                    contact = str(body.get("contact") or "").strip()
+                    lines = [f"事项：{reason}", f"紧急度：{urgency}"]
+                    if visitor_name:
+                        lines.append(f"访客：{visitor_name}")
+                    if contact:
+                        lines.append(f"联系：{contact}")
+                    ok, ch, detail = ctx._dispatch_notify(
+                        title="门店呼叫老板提醒",
+                        message="\n".join(lines),
+                        urgency=urgency,
+                        dedup_key=f"owner:{urgency}:{reason[:40]}",
+                        bypass_cooldown=False,
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": ok, "channel": ch, "detail": detail},
+                    )
+                    return
+
+                if path == "/api/tools/end_session":
+                    body = self._read_json()
+                    summary = str(body.get("summary") or "接待结束").strip()
+                    if ctx.on_end_session is not None:
+                        ctx.on_end_session(summary)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "summary": summary,
+                            "message": "已通知系统在约 3 秒后结束当前接待并切回待机",
+                        },
+                    )
+                    return
+
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
+            except Exception as exc:
+                self._handle_error(exc)
+
+        # ---------------------- DELETE 路由 ----------------------
+        def do_DELETE(self) -> None:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            try:
+                item_id_str = ""
+                if path == "/api/catalog":
+                    item_id_str = (qs.get("id") or [""])[0].strip()
+                    if not item_id_str:
+                        body = self._read_json()
+                        item_id_str = str(body.get("id") or "").strip()
+                elif path.startswith("/api/catalog/"):
+                    item_id_str = path.split("/api/catalog/", 1)[1].strip()
+                else:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
+                    return
+
+                if not item_id_str.isdigit():
+                    raise ValueError("商品 id 必须为正整数")
+                deleted = ctx.storage.delete_catalog_item(int(item_id_str))
+                self._send_json(HTTPStatus.OK, {"ok": bool(deleted), "id": int(item_id_str)})
+            except Exception as exc:
+                self._handle_error(exc)
+
+    return GreeterRequestHandler
+
+
+class GreeterWebServer:
+    """对 ThreadingHTTPServer 的轻量封装，支持后台线程启停。"""
+
+    def __init__(
+        self,
+        context: WebAppContext,
+        host: str = DEFAULT_HOST,
+        port: int = DEFAULT_PORT,
+    ) -> None:
+        self.context = context
+        self.host = host
+        self.port = port
+        handler_cls = _make_handler_class(context)
+        self.httpd = ThreadingHTTPServer((host, port), handler_cls)
+        self.httpd.daemon_threads = True
+        self.bound_host, self.bound_port = self.httpd.server_address[:2]
+        self._thread: Optional[threading.Thread] = None
+
+    def serve_forever(self) -> None:
+        self.httpd.serve_forever()
+
+    def start_background(self) -> threading.Thread:
+        if self._thread is not None and self._thread.is_alive():
+            return self._thread
+        t = threading.Thread(target=self.httpd.serve_forever, name="greeter-web-8088", daemon=True)
+        t.start()
+        self._thread = t
+        return t
+
+    def shutdown(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+
+def create_web_server(
+    context: WebAppContext,
+    host: str = DEFAULT_HOST,
+    port: int = DEFAULT_PORT,
+) -> GreeterWebServer:
+    """工厂函数：创建并绑定 GreeterWebServer 实例。"""
+    return GreeterWebServer(context=context, host=host, port=port)
