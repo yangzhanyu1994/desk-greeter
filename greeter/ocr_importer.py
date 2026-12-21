@@ -17,12 +17,15 @@ import binascii
 import json
 import os
 import re
+import struct
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_MAP_BASE_URL = "https://api.modelbest.cn/v1"
 DEFAULT_OCR_MODEL = "MiniCPM-V-4.7-35B-A3B"
+DEFAULT_CHAT_MODEL = "MiniCPM5-15B-A2.5B"
+DEFAULT_TTS_MODEL = "VoxCPM2"
 DEFAULT_TIMEOUT_SEC = 45
 MAX_IMAGE_BYTES = 8 * 1024 * 1024  # 8 MB 原始图片上限
 
@@ -660,5 +663,309 @@ def describe_product_from_image(
         "model": resolved_model,
         "item": item,
         "voice_note": voice_info,
+        "error": "",
+    }
+
+
+def _build_speech_endpoint(base_url: str) -> str:
+    """根据 MAP API 基地址拼接 /audio/speech 端点。"""
+    clean = (base_url or DEFAULT_MAP_BASE_URL).strip().rstrip("/")
+    if clean.endswith("/audio/speech"):
+        return clean
+    if clean.endswith("/chat/completions"):
+        return clean[: -len("/chat/completions")] + "/audio/speech"
+    if clean.endswith("/v1"):
+        return clean + "/audio/speech"
+    return clean + "/v1/audio/speech"
+
+
+def _fix_streaming_wav_header(wav_bytes: bytes) -> bytes:
+    """修补流式 WAV 中 0xFFFFFFFF 的 RIFF 与 data 块大小，确保移动端浏览器正常播放。"""
+    if len(wav_bytes) < 44 or not wav_bytes.startswith(b"RIFF") or wav_bytes[8:12] != b"WAVE":
+        return wav_bytes
+    buf = bytearray(wav_bytes)
+    riff_size = len(buf) - 8
+    buf[4:8] = struct.pack("<I", riff_size)
+    data_pos = buf.find(b"data", 12, min(len(buf), 256))
+    if data_pos != -1 and data_pos + 8 <= len(buf):
+        data_size = len(buf) - (data_pos + 8)
+        buf[data_pos + 4 : data_pos + 8] = struct.pack("<I", data_size)
+    return bytes(buf)
+
+
+def _extract_wav_from_speech_response(raw_bytes: bytes, content_type: str = "") -> bytes:
+    """从直出 audio/wav 或 MAP SSE（event: speech.audio.delta）中拼装完整 WAV 字节。"""
+    if not raw_bytes:
+        raise ValueError("语音合成返回内容为空")
+    if raw_bytes.startswith(b"RIFF"):
+        return _fix_streaming_wav_header(raw_bytes)
+    ctype = (content_type or "").lower()
+    if "event-stream" in ctype or b"speech.audio.delta" in raw_bytes[:512] or raw_bytes.lstrip().startswith((b"event:", b"data:")):
+        chunks: List[bytes] = []
+        text = raw_bytes.decode("utf-8", errors="replace")
+        for line in text.splitlines():
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            payload_str = line[5:].strip()
+            if not payload_str or payload_str == "[DONE]":
+                continue
+            try:
+                evt = json.loads(payload_str)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(evt, dict) and evt.get("audio"):
+                try:
+                    chunks.append(base64.b64decode(str(evt["audio"])))
+                except (binascii.Error, ValueError):
+                    continue
+        if not chunks:
+            raise ValueError("语音合成 SSE 未包含有效音频分片")
+        return _fix_streaming_wav_header(b"".join(chunks))
+    raise ValueError("语音合成返回了不支持的音频格式")
+
+
+def synthesize_speech_wav(
+    text: str,
+    api_key: Optional[str] = None,
+    base_url: Optional[str] = DEFAULT_MAP_BASE_URL,
+    model: Optional[str] = None,
+    voice: str = "default",
+    timeout: int = 30,
+    http_sender: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """调用面壁 VoxCPM2（MAP /v1/audio/speech）将中文口播合成为标准 WAV 字节。"""
+    resolved_key = (api_key or os.environ.get("MODELBEST_API_KEY") or "").strip()
+    resolved_url = (base_url or os.environ.get("MODELBEST_BASE_URL") or DEFAULT_MAP_BASE_URL).strip()
+    resolved_model = (model or os.environ.get("DESK_GREETER_TTS_MODEL") or DEFAULT_TTS_MODEL).strip()
+    clean_text = re.sub(r"\s+", " ", str(text or "")).strip()[:400]
+
+    if not clean_text:
+        return {"ok": False, "model": resolved_model, "mime": "", "audio_bytes": b"", "error": "播报文本为空"}
+    if not resolved_key:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "mime": "",
+            "audio_bytes": b"",
+            "error": "未配置 MODELBEST_API_KEY（请在管理后台设置后重试）",
+        }
+
+    endpoint = _build_speech_endpoint(resolved_url)
+    body = {
+        "model": resolved_model,
+        "input": clean_text,
+        "voice": (voice or "default").strip() or "default",
+        "response_format": "wav",
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {resolved_key}",
+    }
+
+    try:
+        if http_sender is not None:
+            status_code, ctype, raw_bytes = http_sender(endpoint, body, headers, max(5, int(timeout)))
+            if not (200 <= int(status_code) < 300):
+                detail = raw_bytes.decode("utf-8", errors="replace")[:300] if isinstance(raw_bytes, bytes) else str(raw_bytes)[:300]
+                return {
+                    "ok": False,
+                    "model": resolved_model,
+                    "mime": "",
+                    "audio_bytes": b"",
+                    "error": f"语音合成 HTTP {status_code} 错误：{_redact_secret(detail, resolved_key)}",
+                }
+        else:
+            req = urllib.request.Request(
+                endpoint,
+                data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                method="POST",
+                headers=headers,
+            )
+            with urllib.request.urlopen(req, timeout=max(5, int(timeout))) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                raw_bytes = resp.read()
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:300]
+        except Exception:
+            detail = ""
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "mime": "",
+            "audio_bytes": b"",
+            "error": f"语音合成 HTTP {exc.code} 错误：{_redact_secret(detail, resolved_key)}",
+        }
+    except urllib.error.URLError as exc:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "mime": "",
+            "audio_bytes": b"",
+            "error": f"语音合成网络请求失败：{_redact_secret(str(exc.reason), resolved_key)}",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "mime": "",
+            "audio_bytes": b"",
+            "error": f"语音合成调用异常：{_redact_secret(str(exc), resolved_key)}",
+        }
+
+    try:
+        wav_bytes = _extract_wav_from_speech_response(raw_bytes, content_type=ctype)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "mime": "",
+            "audio_bytes": b"",
+            "error": _redact_secret(str(exc), resolved_key),
+        }
+
+    return {
+        "ok": True,
+        "model": resolved_model,
+        "mime": "audio/wav",
+        "audio_bytes": wav_bytes,
+        "error": "",
+    }
+
+
+def chat_reception_reply(
+    user_text: str,
+    shop_info: Dict[str, Any],
+    matched_items: List[Dict[str, Any]],
+    history: Optional[List[Dict[str, str]]] = None,
+    visual_desc: Optional[Dict[str, Any]] = None,
+    api_key: Optional[str] = None,
+    base_url: Optional[str] = DEFAULT_MAP_BASE_URL,
+    model: Optional[str] = None,
+    timeout: int = 25,
+    http_sender: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """调用面壁文本模型生成自然口语前台接待回复（严守防胡报价与简洁口播红线）。"""
+    resolved_key = (api_key or os.environ.get("MODELBEST_API_KEY") or "").strip()
+    resolved_url = (base_url or os.environ.get("MODELBEST_BASE_URL") or DEFAULT_MAP_BASE_URL).strip()
+    resolved_model = (model or os.environ.get("DESK_GREETER_CHAT_MODEL") or DEFAULT_CHAT_MODEL).strip()
+
+    if not resolved_key:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "reply": "",
+            "error": "未配置 MODELBEST_API_KEY",
+        }
+
+    shop_name = str(shop_info.get("shop_name") or "门店").strip()
+    shop_status = str(shop_info.get("shop_status") or shop_info.get("status_label") or "营业中").strip()
+    open_hours = str(shop_info.get("open_hours") or shop_info.get("business_hours") or "以门店公示为准").strip()
+    address = str(shop_info.get("address") or "").strip()
+    wifi_info = str(shop_info.get("wifi_info") or "").strip()
+    if not wifi_info and shop_info.get("wifi_ssid"):
+        wifi_info = f"Wi-Fi 名称 {shop_info.get('wifi_ssid')}，密码 {shop_info.get('wifi_password') or '无'}"
+
+    item_lines: List[str] = []
+    for it in (matched_items or [])[:8]:
+        name = str(it.get("name") or "").strip()
+        price = str(it.get("price") or "待确认").strip() or "待确认"
+        status = str(it.get("stock_status") or "在售").strip()
+        hl = str(it.get("highlights") or "").strip()[:80]
+        item_lines.append(f"- {name}｜标价：{price}｜状态：{status}" + (f"｜卖点：{hl}" if hl else ""))
+    catalog_block = "\n".join(item_lines) if item_lines else "（本次未在门店商品库检索到匹配商品）"
+
+    visual_block = ""
+    if isinstance(visual_desc, dict) and visual_desc.get("name"):
+        visual_block = (
+            f"\n【顾客刚刚展示的实物画面】识别品名：{visual_desc.get('name', '')}；"
+            f"外观特征：{visual_desc.get('highlights', '')}（仅作视觉线索，严禁采用视觉模型猜出的价格）"
+        )
+
+    system_prompt = (
+        f"你是「{shop_name}」的前台 AI 智能接待员，正在和顾客语音对话。\n"
+        f"门店信息：状态={shop_status}；营业时间={open_hours}"
+        + (f"；地址={address}" if address else "")
+        + (f"；{wifi_info}" if wifi_info else "")
+        + "\n严格规则：\n"
+        "1. 只能根据下方【门店商品库检索结果】如实报出商品名称、标价和库存状态；\n"
+        "2. 查不到商品或标价为“待确认”时，严禁猜测、估算或编造价格，必须礼貌引导顾客扫码联系老板核实；\n"
+        "3. 输出自然亲切的口语短句（2 到 4 句，不超过 120 字），适合直接语音朗读，不要使用 Markdown、星号、编号列表或表情符号。"
+        f"\n【门店商品库检索结果】\n{catalog_block}{visual_block}"
+    )
+
+    messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    for turn in (history or [])[-6:]:
+        role = str(turn.get("role") or "").strip()
+        content = str(turn.get("content") or "").strip()
+        if role in ("user", "assistant") and content:
+            messages.append({"role": role, "content": content[:300]})
+    messages.append({"role": "user", "content": (user_text or "请帮我介绍一下这件商品和价格").strip()[:400]})
+
+    endpoint = _build_chat_endpoint(resolved_url)
+    body = {
+        "model": resolved_model,
+        "temperature": 0.2,
+        "messages": messages,
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {resolved_key}",
+    }
+    sender = http_sender or _default_post_json
+    try:
+        sender_res = sender(endpoint, body, headers, max(5, int(timeout)))
+        if isinstance(sender_res, tuple) and len(sender_res) == 2:
+            status_code, resp_raw = int(sender_res[0]), str(sender_res[1])
+            if not (200 <= status_code < 300):
+                return {
+                    "ok": False,
+                    "model": resolved_model,
+                    "reply": "",
+                    "error": f"对话 API HTTP {status_code} 错误：{_redact_secret(resp_raw[:200], resolved_key)}",
+                }
+        else:
+            resp_raw = str(sender_res)
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")[:200]
+        except Exception:
+            detail = ""
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "reply": "",
+            "error": f"对话 API HTTP {exc.code} 错误：{_redact_secret(detail, resolved_key)}",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "reply": "",
+            "error": f"对话 API 调用异常：{_redact_secret(str(exc), resolved_key)}",
+        }
+
+    try:
+        payload = json.loads(resp_raw)
+        raw_content = _extract_assistant_content(payload)
+        clean_reply = re.sub(r"<think>[\s\S]*?</think>", "", raw_content, flags=re.IGNORECASE).strip()
+        clean_reply = re.sub(r"[*#`]+", "", clean_reply).strip()
+        if not clean_reply:
+            raise ValueError("对话模型返回内容为空")
+    except Exception as exc:
+        return {
+            "ok": False,
+            "model": resolved_model,
+            "reply": "",
+            "error": _redact_secret(str(exc), resolved_key),
+        }
+
+    return {
+        "ok": True,
+        "model": resolved_model,
+        "reply": clean_reply,
         "error": "",
     }

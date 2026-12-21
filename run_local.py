@@ -14,11 +14,14 @@ from __future__ import annotations
 
 import argparse
 import signal
+import socket
+import ssl
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 from greeter import o5_config_gen, presets, storage
 from greeter.notifier import Notifier
@@ -40,7 +43,44 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="模拟处于接待 ACTIVE 态，用于验证 safe_sync 延迟落盘逻辑",
     )
+    parser.add_argument(
+        "--https",
+        action="store_true",
+        help="启用本地自签 HTTPS（用于局域网手机浏览器解锁网页麦克风语音输入）",
+    )
     return parser.parse_args()
+
+
+def _detect_lan_ip() -> str:
+    """探测本机局域网 IPv4，用于生成包含 IP SAN 的本地开发自签证书。"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return str(s.getsockname()[0])
+    except OSError:
+        return "127.0.0.1"
+
+
+def _ensure_self_signed_cert(data_dir: Path) -> Tuple[Path, Path]:
+    """在 data_dir 下生成或复用本地开发用自签 HTTPS 证书（仅依赖系统 openssl）。"""
+    cert_path = data_dir / "local_dev_cert.pem"
+    key_path = data_dir / "local_dev_key.pem"
+    if cert_path.is_file() and key_path.is_file():
+        return cert_path, key_path
+    lan_ip = _detect_lan_ip()
+    san = f"DNS:localhost,IP:127.0.0.1,IP:{lan_ip}"
+    cmd = [
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(key_path),
+        "-out", str(cert_path),
+        "-days", "365",
+        "-subj", "/CN=DeskGreeter-Local",
+        "-addext", f"subjectAltName={san}",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(f"生成自签证书失败（请确认已安装 openssl）：{proc.stderr.strip()}")
+    return cert_path, key_path
 
 
 def main() -> int:
@@ -108,8 +148,18 @@ def main() -> int:
     )
 
     server = create_web_server(ctx, host=args.host, port=args.port)
+    scheme = "http"
+    if args.https:
+        cert_path, key_path = _ensure_self_signed_cert(data_dir)
+        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+        server.httpd.socket = ssl_ctx.wrap_socket(server.httpd.socket, server_side=True)
+        scheme = "https"
+    lan_ip = _detect_lan_ip()
     print(f"[run_local] 数据库已初始化：{db_path}")
-    print(f"[run_local] 管理台地址：http://{args.host}:{server.bound_port}/")
+    print(f"[run_local] 管理台地址：{scheme}://{args.host}:{server.bound_port}/")
+    if args.host == "0.0.0.0":
+        print(f"[run_local] 手机访问地址：{scheme}://{lan_ip}:{server.bound_port}/")
     print(f"[run_local] 模拟 ACTIVE 态：{sim_state['active']}")
     print("[run_local] 按 Ctrl+C 停止服务")
 

@@ -531,6 +531,63 @@ class TestOcrImporter(unittest.TestCase):
         self.assertNotIn(secret_key, res2["error"])
         self.assertIn("***", res2["error"])
 
+    def test_synthesize_speech_wav_sse_and_header_fix(self) -> None:
+        # 构造流式 WAV（RIFF size 与 data size 均为 0xFFFFFFFF）经 SSE 分片返回
+        streaming_header = (
+            b"RIFF\xff\xff\xff\xffWAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00"
+            b"\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\xff\xff\xff\xff"
+        )
+        pcm_chunk = b"\x01\x02" * 16
+        sse_body = (
+            "event: speech.audio.delta\n"
+            f'data: {{"type":"speech.audio.delta","audio":"{base64.b64encode(streaming_header).decode()}"}}\n\n'
+            "event: speech.audio.delta\n"
+            f'data: {{"type":"speech.audio.delta","audio":"{base64.b64encode(pcm_chunk).decode()}"}}\n\n'
+            "event: speech.audio.done\n"
+            'data: {"type":"speech.audio.done"}\n\n'
+        ).encode("utf-8")
+
+        def fake_tts_sender(url, body, headers, timeout):
+            self.assertTrue(url.endswith("/audio/speech"))
+            self.assertEqual(body["model"], "VoxCPM2")
+            self.assertEqual(body["voice"], "default")
+            self.assertEqual(body["response_format"], "wav")
+            return 200, "text/event-stream", sse_body
+
+        res = ocr_importer.synthesize_speech_wav(
+            "您好，欢迎光临。",
+            api_key="sk-test-tts",
+            http_sender=fake_tts_sender,
+        )
+        self.assertTrue(res["ok"])
+        wav = res["audio_bytes"]
+        self.assertTrue(wav.startswith(b"RIFF"))
+        self.assertEqual(len(wav), len(streaming_header) + len(pcm_chunk))
+        # 验证 RIFF 与 data 块长度已修补为真实字节数（不再是 0xFFFFFFFF）
+        self.assertEqual(int.from_bytes(wav[4:8], "little"), len(wav) - 8)
+        self.assertEqual(int.from_bytes(wav[40:44], "little"), len(pcm_chunk))
+
+    def test_chat_reception_reply_strips_think(self) -> None:
+        def fake_chat_sender(url, body, headers, timeout):
+            self.assertTrue(url.endswith("/chat/completions"))
+            self.assertEqual(body["model"], "MiniCPM5-15B-A2.5B")
+            resp = {
+                "choices": [
+                    {"message": {"content": "<think>核对标价45元</think>\n这款磁吸手机支架标价45元，目前库存紧张哦。"}}
+                ]
+            }
+            return 200, json.dumps(resp, ensure_ascii=False)
+
+        res = ocr_importer.chat_reception_reply(
+            user_text="磁吸手机支架多少钱？",
+            shop_info={"shop_name": "Aqara智能家居门店", "open_hours": "10:00-21:00"},
+            matched_items=[{"name": "磁吸手机支架", "price": "45元", "stock_status": "紧张"}],
+            api_key="sk-test-chat",
+            http_sender=fake_chat_sender,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["reply"], "这款磁吸手机支架标价45元，目前库存紧张哦。")
+
     def test_parse_voice_note(self) -> None:
         v1 = ocr_importer.parse_voice_note("这个卖10元")
         self.assertEqual(v1["price"], "10元")
@@ -872,6 +929,40 @@ class TestWebServerE2E(unittest.TestCase):
         self.assertFalse(vl_miss["matched"])
         self.assertEqual(vl_miss["count"], 0)
         self.assertIn("老板", vl_miss["reply"])
+
+        # 10c. POST /api/sim/chat 语音口语查库 + 拍照混合 + POST /api/sim/tts 返回 WAV
+        fake_chat = {
+            "ok": True,
+            "model": "MiniCPM5-15B-A2.5B",
+            "reply": "这款白色陶瓷马克杯店内标价10元，目前在售。",
+            "error": "",
+        }
+        with mock.patch.object(ocr_importer, "chat_reception_reply", return_value=fake_chat):
+            st, sim_res = self._json_post(
+                "/api/sim/chat",
+                {"message": "请问白色陶瓷马克杯多少钱？"},
+            )
+        self.assertEqual(st, 200)
+        self.assertTrue(sim_res["ok"])
+        self.assertTrue(sim_res["matched"])
+        self.assertEqual(sim_res["items"][0]["price"], "10元")
+        self.assertIn("10元", sim_res["reply"])
+
+        fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
+        with mock.patch.object(
+            ocr_importer,
+            "synthesize_speech_wav",
+            return_value={"ok": True, "model": "VoxCPM2", "mime": "audio/wav", "audio_bytes": fake_wav, "error": ""},
+        ):
+            st, wav_out, wav_hdrs = self._req(
+                "POST",
+                "/api/sim/tts",
+                data=json.dumps({"text": "您好"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+        self.assertEqual(st, 200)
+        self.assertEqual(wav_out, fake_wav)
+        self.assertIn("audio/wav", wav_hdrs.get("Content-Type", ""))
 
         # 删除商品时安全清理对应图片文件
         st, raw_del, _ = self._req("DELETE", f"/api/catalog?id={qa_id}")

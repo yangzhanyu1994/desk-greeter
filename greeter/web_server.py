@@ -591,6 +591,86 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     gap: 8px;
     margin-top: 10px;
   }
+  .sim-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .sim-chat-log {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 320px;
+    overflow-y: auto;
+    padding: 10px;
+    border-radius: 10px;
+    background: #faf9f6;
+    border: 1px solid var(--line);
+    margin-bottom: 10px;
+  }
+  .sim-msg {
+    max-width: 92%;
+    padding: 10px 12px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    line-height: 1.55;
+    word-break: break-word;
+  }
+  .sim-msg-user {
+    align-self: flex-end;
+    background: #efeae0;
+    color: var(--text);
+    border: 1px solid #dfd7c6;
+  }
+  .sim-msg-ai {
+    align-self: flex-start;
+    background: var(--obsidian-card);
+    color: #f5f3ee;
+    border: 1px solid rgba(212, 175, 110, 0.45);
+  }
+  .sim-msg-img {
+    display: block;
+    width: 72px;
+    height: 72px;
+    object-fit: cover;
+    border-radius: 6px;
+    margin-bottom: 6px;
+    border: 1px solid rgba(0, 0, 0, 0.08);
+  }
+  .sim-msg-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+  }
+  .sim-play-btn {
+    background: rgba(212, 175, 110, 0.16);
+    color: var(--gold-light);
+    border: 1px solid rgba(212, 175, 110, 0.4);
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 11px;
+    cursor: pointer;
+  }
+  .sim-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+  .sim-chip {
+    background: #f4f1ea;
+    color: #4f483b;
+    border: 1px solid #e2dac9;
+    border-radius: 999px;
+    padding: 4px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .sim-chip:hover { border-color: var(--gold); color: var(--gold-deep); }
 </style>
 </head>
 <body>
@@ -654,24 +734,48 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <h2>模拟顾客拍照问价</h2>
+      <h2>模拟接待员 · 语音 + 拍照实测</h2>
+      <div class="sim-toolbar">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:12px;color:var(--text);">
+          <input id="simAutoSpeak" type="checkbox" checked>
+          AI 语音播报（面壁 VoxCPM2）
+        </label>
+        <button type="button" class="btn" id="btnSimClear" style="padding:5px 10px;font-size:12px;">清空对话</button>
+      </div>
+      <div id="simChatLog" class="sim-chat-log">
+        <div class="live-match-empty" style="padding:10px;">可以直接语音/打字咨询门店与商品，或拍一张商品照一起发问，AI 会查库报价并用 VoxCPM2 语音回答。</div>
+      </div>
+      <div class="sim-chips" id="simChips">
+        <button type="button" class="sim-chip" data-q="磁吸手机支架多少钱？还有货吗？">磁吸支架多少钱？</button>
+        <button type="button" class="sim-chip" data-q="如果我装电动窗帘，有哪几种电机可以选？">电动窗帘电机选哪款？</button>
+        <button type="button" class="sim-chip" data-q="妙控旋钮V1有哪些款式，什么价格？">妙控旋钮 V1 价格</button>
+        <button type="button" class="sim-chip" data-q="你们店几点营业，有Wi-Fi吗？">营业时间与 Wi-Fi</button>
+      </div>
       <div class="row-2">
         <div class="field">
-          <label for="simAskFile">换个角度对着商品拍照或选图</label>
+          <label for="simAskFile">可选：举物拍照或选图（可单独拍照，也可配语音提问）</label>
           <input id="simAskFile" type="file" accept="image/*" capture="environment">
-          <div id="simAskPreview" class="qr-preview" style="width:120px;height:120px;margin-top:8px;">暂无测试图片</div>
+          <div id="simAskPreview" class="qr-preview" style="width:108px;height:108px;margin-top:8px;">未附加商品图</div>
         </div>
         <div>
           <div class="field">
-            <label for="simAskNote">模拟顾客提问（可选）</label>
-            <input id="simAskNote" type="text" placeholder="例如：这个多少钱？（留空直接看图认物）">
+            <label for="simAskNote">顾客说话内容（语音输入或打字）</label>
+            <input id="simAskNote" type="text" placeholder="例如：这个多少钱？/ 电动窗帘电机有哪些？">
           </div>
           <div class="actions">
-            <button type="button" class="btn btn-gold" id="btnSimAsk">拍照问价（模拟顾客）</button>
+            <button type="button" class="btn" id="btnSimVoice">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/>
+              </svg>
+              <span>语音提问</span>
+            </button>
+            <button type="button" class="btn btn-gold" id="btnSimAsk">发送 / 拍照问价</button>
           </div>
-          <div class="hint" id="simAskHint">用视觉模型重新看图并检索本地商品库，验证是否命中已入库商品与报价，不会写入或修改库存。</div>
+          <div class="hint" id="simAskHint">支持纯语音问价、纯拍照识物、或拍照+语音同时发问，只读查库不改库存。</div>
         </div>
       </div>
+      <audio id="simVoiceAudio" playsinline style="display:none"></audio>
       <div id="simAskResult" style="margin-top:12px;display:none"></div>
     </div>
 
@@ -1639,13 +1743,116 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         .catch(function(e) { showToast(e.message, 'err'); });
     });
 
+    var simHistory = [];
+    var simCurrentAudioUrl = null;
+    var simSilentWav = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+    function unlockSimAudio() {
+      var audioEl = $('simVoiceAudio');
+      if (!audioEl || !$('simAutoSpeak') || !$('simAutoSpeak').checked) return;
+      try {
+        audioEl.src = simSilentWav;
+        var p = audioEl.play();
+        if (p && p.catch) p.catch(function() {});
+      } catch (e) {}
+    }
+
+    function fallbackBrowserSpeak(text) {
+      if (!window.speechSynthesis || !text) return;
+      try {
+        window.speechSynthesis.cancel();
+        var utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'zh-CN';
+        utter.rate = 1.02;
+        window.speechSynthesis.speak(utter);
+      } catch (e) {}
+    }
+
+    function speakSimText(text, btnEl) {
+      var clean = String(text || '').trim();
+      if (!clean) return;
+      var audioEl = $('simVoiceAudio');
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '合成语音中...';
+      }
+      fetch('/api/sim/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean })
+      }).then(function(r) {
+        if (!r.ok) {
+          return r.json().catch(function() { return {}; }).then(function(d) {
+            throw new Error(d.error || ('HTTP ' + r.status));
+          });
+        }
+        return r.blob();
+      }).then(function(blob) {
+        if (simCurrentAudioUrl) {
+          URL.revokeObjectURL(simCurrentAudioUrl);
+        }
+        simCurrentAudioUrl = URL.createObjectURL(blob);
+        if (audioEl) {
+          audioEl.src = simCurrentAudioUrl;
+          var p = audioEl.play();
+          if (p && p.catch) {
+            p.catch(function() {
+              showToast('语音已就绪，点击气泡下「重播语音」播放', 'ok');
+            });
+          }
+        }
+        if (btnEl) btnEl.textContent = '重播语音';
+      }).catch(function() {
+        fallbackBrowserSpeak(clean);
+        if (btnEl) btnEl.textContent = '本地朗读';
+      }).finally(function() {
+        if (btnEl) btnEl.disabled = false;
+      });
+    }
+
+    function appendSimMessage(role, text, imgUrl) {
+      var log = $('simChatLog');
+      if (!log) return null;
+      var empty = log.querySelector('.live-match-empty');
+      if (empty) log.textContent = '';
+      var div = document.createElement('div');
+      div.className = 'sim-msg ' + (role === 'user' ? 'sim-msg-user' : 'sim-msg-ai');
+      if (imgUrl) {
+        var img = document.createElement('img');
+        img.className = 'sim-msg-img';
+        img.src = imgUrl;
+        img.alt = '实拍商品';
+        div.appendChild(img);
+      }
+      var bodyDiv = document.createElement('div');
+      bodyDiv.textContent = text;
+      div.appendChild(bodyDiv);
+      var playBtn = null;
+      if (role === 'assistant') {
+        var act = document.createElement('div');
+        act.className = 'sim-msg-actions';
+        playBtn = document.createElement('button');
+        playBtn.type = 'button';
+        playBtn.className = 'sim-play-btn';
+        playBtn.textContent = '播放语音';
+        playBtn.addEventListener('click', function() {
+          speakSimText(text, playBtn);
+        });
+        act.appendChild(playBtn);
+        div.appendChild(act);
+      }
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+      return playBtn;
+    }
+
     var simAskFile = $('simAskFile');
     if (simAskFile) {
       simAskFile.addEventListener('change', function() {
         var f = this.files[0];
         var box = $('simAskPreview');
         if (!f) {
-          box.textContent = '暂无测试图片';
+          box.textContent = '未附加商品图';
           return;
         }
         fileToDataUrl(f).then(function(url) {
@@ -1660,73 +1867,163 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       });
     }
 
+    function sendSimChat(overrideText) {
+      var noteEl = $('simAskNote');
+      var fileEl = $('simAskFile');
+      var simAskBtn = $('btnSimAsk');
+      var resultBox = $('simAskResult');
+      var msgText = (overrideText !== undefined ? String(overrideText) : noteEl.value).trim();
+      var f = fileEl && fileEl.files ? fileEl.files[0] : null;
+      if (!msgText && !f) {
+        showToast('请先说话、输入问题或拍摄一张商品图片', 'err');
+        return;
+      }
+      unlockSimAudio();
+      simAskBtn.disabled = true;
+      $('simAskHint').textContent = f ? '正在看图识物、检索 736 款商品库并组织语音回复...' : '正在检索门店商品库并生成 AI 前台回复...';
+
+      var imgPromise = f ? compressImageToDataUrl(f, 1024, 0.82) : Promise.resolve('');
+      imgPromise.then(function(dataUrl) {
+        appendSimMessage('user', msgText || '（举起商品问价）', dataUrl || '');
+        noteEl.value = '';
+        if (fileEl) fileEl.value = '';
+        if ($('simAskPreview')) $('simAskPreview').textContent = '未附加商品图';
+        return apiJson('/api/sim/chat', {
+          method: 'POST',
+          body: JSON.stringify({
+            message: msgText,
+            image_base64: dataUrl || '',
+            history: simHistory.slice(-6),
+            model: $('ocrModel').value
+          })
+        });
+      }).then(function(res) {
+        var replyText = String(res.reply || '').trim();
+        var rec = res.recognized || {};
+        var items = res.items || [];
+        var playBtn = appendSimMessage('assistant', replyText, '');
+        simHistory.push({ role: 'user', content: msgText || ('举起商品：' + (rec.name || '实物')) });
+        simHistory.push({ role: 'assistant', content: replyText });
+        if (simHistory.length > 12) simHistory = simHistory.slice(-12);
+
+        if ($('simAutoSpeak') && $('simAutoSpeak').checked && replyText) {
+          speakSimText(replyText, playBtn);
+        }
+
+        var metaParts = [];
+        if (rec.name) metaParts.push('识别品名：' + rec.name);
+        if (rec.highlights) metaParts.push('外观：' + rec.highlights);
+        if (res.chat_model) metaParts.push('对话：' + res.chat_model);
+        if (res.vision_model) metaParts.push('视觉：' + res.vision_model);
+        var metaHtml = metaParts.length ? '<div class="sim-meta">' + escapeHtml(metaParts.join(' ｜ ')) + '</div>' : '';
+
+        var listHtml = '';
+        if (items.length) {
+          listHtml = '<div class="sim-match-list">' + items.slice(0, 3).map(function(it, idx) {
+            var stText = normalizeStockLabel(it.stock_status);
+            var stCls = stText === '售罄' ? 'err' : (stText === '紧张' ? 'warn' : 'ok');
+            var thumb = it.image_url
+              ? '<img src="' + escapeHtml(it.image_url) + '" alt="">'
+              : '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>';
+            var badge = idx === 0 ? '<span class="tag ok">最佳匹配</span>' : '<span class="tag">候选</span>';
+            var hl = it.highlights ? '<div class="hint" style="margin-top:4px;">' + escapeHtml(it.highlights) + '</div>' : '';
+            return '<div class="live-match-card">' +
+              '<div class="live-match-thumb">' + thumb + '</div>' +
+              '<div class="live-match-info">' +
+              '<div class="live-match-name">' + escapeHtml(it.name || '') + '</div>' +
+              '<div class="live-match-meta">' +
+              '<span class="live-match-price">' + escapeHtml(it.price || '待确认') + '</span>' +
+              '<span class="tag ' + stCls + '">' + escapeHtml(stText) + '</span>' +
+              badge +
+              '</div>' + hl + '</div></div>';
+          }).join('') + '</div>';
+          $('simAskHint').textContent = '命中库内 ' + items.length + ' 款商品，上方「前台实时问价核对」已同步刷新。';
+          loadState();
+        } else {
+          $('simAskHint').textContent = '已完成接待回复（只读查库，未修改库存）。';
+        }
+        resultBox.innerHTML = metaHtml + listHtml;
+        resultBox.style.display = (metaHtml || listHtml) ? 'block' : 'none';
+      }).catch(function(e) {
+        var errMsg = formatOcrError(e.message);
+        $('simAskHint').textContent = '模拟接待失败：' + errMsg;
+        showToast(errMsg, 'err');
+      }).finally(function() {
+        simAskBtn.disabled = false;
+      });
+    }
+
     var simAskBtn = $('btnSimAsk');
     if (simAskBtn) {
-      simAskBtn.addEventListener('click', function() {
-        var f = $('simAskFile').files[0];
-        if (!f) { showToast('请先拍摄或选择要测试的商品图片', 'err'); return; }
-        var note = $('simAskNote').value.trim();
-        var resultBox = $('simAskResult');
-        simAskBtn.disabled = true;
-        $('simAskHint').textContent = '正在模拟顾客举物识别并检索门店商品库...';
-        compressImageToDataUrl(f, 1024, 0.82).then(function(dataUrl) {
-          return apiJson('/api/catalog/visual_lookup', {
-            method: 'POST',
-            body: JSON.stringify({
-              image_base64: dataUrl,
-              note: note,
-              model: $('ocrModel').value
-            })
-          });
-        }).then(function(res) {
-          var rec = res.recognized || {};
-          var items = res.items || [];
-          var replyHtml = '<div class="sim-reply">' +
-            '<div class="sim-reply-label">AI 前台模拟答复</div>' +
-            '<div>' + escapeHtml(res.reply || '') + '</div>' +
-            '</div>';
-          var metaParts = [];
-          if (rec.name) metaParts.push('识别品名：' + rec.name);
-          if (rec.aliases) metaParts.push('视觉别名：' + rec.aliases);
-          if (rec.highlights) metaParts.push('外观特征：' + rec.highlights);
-          if (res.model) metaParts.push('模型：' + res.model);
-          var metaHtml = '<div class="sim-meta">' + escapeHtml(metaParts.join(' ｜ ') || '已完成视觉分析') + '</div>';
-          var listHtml = '';
-          if (items.length) {
-            listHtml = '<div class="sim-match-list">' + items.slice(0, 3).map(function(it, idx) {
-              var stText = normalizeStockLabel(it.stock_status);
-              var stCls = stText === '售罄' ? 'err' : (stText === '紧张' ? 'warn' : 'ok');
-              var thumb = it.image_url
-                ? '<img src="' + escapeHtml(it.image_url) + '" alt="">'
-                : '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>';
-              var badge = idx === 0 ? '<span class="tag ok">最佳匹配</span>' : '<span class="tag">候选</span>';
-              var hl = it.highlights ? '<div class="hint" style="margin-top:4px;">' + escapeHtml(it.highlights) + '</div>' : '';
-              return '<div class="live-match-card">' +
-                '<div class="live-match-thumb">' + thumb + '</div>' +
-                '<div class="live-match-info">' +
-                '<div class="live-match-name">' + escapeHtml(it.name || '') + '</div>' +
-                '<div class="live-match-meta">' +
-                '<span class="live-match-price">' + escapeHtml(it.price || '待确认') + '</span>' +
-                '<span class="tag ' + stCls + '">' + escapeHtml(stText) + '</span>' +
-                badge +
-                '</div>' + hl + '</div></div>';
-            }).join('') + '</div>';
-            $('simAskHint').textContent = '已命中库内 ' + items.length + ' 款候选，上方「前台实时问价核对」已同步更新。';
-            showToast('识别命中：' + (items[0].name || '') + '（' + (items[0].price || '待确认') + '）', 'ok');
-            loadState();
-          } else {
-            $('simAskHint').textContent = '视觉分析完成，库内暂未匹配到相同商品（已触发防胡报价保护）。';
-            showToast('未命中库内商品，已按规范拒绝猜测报价');
+      simAskBtn.addEventListener('click', function() { sendSimChat(); });
+    }
+    var simNoteInput = $('simAskNote');
+    if (simNoteInput) {
+      simNoteInput.addEventListener('keydown', function(ev) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          sendSimChat();
+        }
+      });
+    }
+    var simClearBtn = $('btnSimClear');
+    if (simClearBtn) {
+      simClearBtn.addEventListener('click', function() {
+        simHistory = [];
+        $('simChatLog').innerHTML = '<div class="live-match-empty" style="padding:10px;">对话已清空，可以继续语音、文字或拍照问价。</div>';
+        $('simAskResult').style.display = 'none';
+      });
+    }
+    var simChips = $('simChips');
+    if (simChips) {
+      simChips.addEventListener('click', function(ev) {
+        var btn = ev.target.closest('.sim-chip');
+        if (!btn) return;
+        sendSimChat(btn.getAttribute('data-q') || '');
+      });
+    }
+    var simVoiceBtn = $('btnSimVoice');
+    if (simVoiceBtn) {
+      var SimSR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      var simRec = null;
+      var simListening = false;
+      simVoiceBtn.addEventListener('click', function() {
+        if (!SimSR || !window.isSecureContext) {
+          $('simAskHint').textContent = '当前为 HTTP 局域网，浏览器限制网页直录：请直接点上方输入框，用手机键盘自带麦克风说话，或用 --https 启动本机服务解锁网页直录。';
+          showToast('请点击输入框直接用手机键盘语音输入');
+          if ($('simAskNote')) $('simAskNote').focus();
+          return;
+        }
+        if (simListening && simRec) {
+          simRec.stop();
+          return;
+        }
+        unlockSimAudio();
+        simRec = new SimSR();
+        simRec.lang = 'zh-CN';
+        simRec.interimResults = false;
+        simRec.maxAlternatives = 1;
+        simRec.onstart = function() {
+          simListening = true;
+          simVoiceBtn.textContent = '聆听中，点此停止';
+          $('simAskHint').textContent = '请说出你的问题，说完会自动发送给 AI 接待员...';
+        };
+        simRec.onresult = function(ev) {
+          var txt = (ev.results && ev.results[0] && ev.results[0][0]) ? ev.results[0][0].transcript : '';
+          if (txt && txt.trim()) {
+            $('simAskNote').value = txt.trim();
+            sendSimChat(txt.trim());
           }
-          resultBox.innerHTML = replyHtml + metaHtml + listHtml;
-          resultBox.style.display = 'block';
-        }).catch(function(e) {
-          var errMsg = formatOcrError(e.message);
-          $('simAskHint').textContent = '问价测试失败：' + errMsg;
-          showToast(errMsg, 'err');
-        }).finally(function() {
-          simAskBtn.disabled = false;
-        });
+        };
+        simRec.onerror = function() {
+          $('simAskHint').textContent = '网页语音识别受限，可直接点击输入框使用手机键盘语音输入。';
+          showToast('网页录音受限，可直接用键盘语音输入');
+        };
+        simRec.onend = function() {
+          simListening = false;
+          simVoiceBtn.textContent = '语音提问';
+        };
+        simRec.start();
       });
     }
 
@@ -1944,6 +2241,89 @@ def _build_simulated_reply(recognized: Dict[str, Any], items: List[Dict[str, Any
     if status == "紧张":
         return f"这款是「{name}」，店内标价 {price}，目前库存紧张，建议您尽快确认。"
     return f"这款是「{name}」，店内标价 {price}，目前在售。"
+
+
+_SPEECH_STOP_PATTERNS = re.compile(
+    r"(请问|我想问|问一下|给我看一下|帮我查一下|帮我查|帮我看|看一下|介绍一下|推荐一下|推荐|"
+    r"有没有|有哪几种|有哪些|哪种|哪个|什么价格|什么价|多少钱|怎么卖|卖多少|售价|价格|"
+    r"还有货吗|有货吗|还有吗|在售吗|可以选|可以吗|如果我装|如果装|我要装|想买|想要|"
+    r"的话|这个|这款|那个|这款产品|你们店|你们|店里|门店|一下|款式|吗|呢|呀|啊|吧)"
+)
+
+_SHOP_INFO_ONLY_WORDS = ("营业", "开门", "关门", "下班", "几点", "地址", "在哪", "wifi", "wi-fi", "无线网", "密码")
+
+
+def _search_catalog_from_speech(storage: Any, message: str, limit: int = 8) -> List[Dict[str, Any]]:
+    """从顾客自然口语中清洗问句套话并检索商品库，优先精确型号与品类词。"""
+    text = str(message or "").strip()
+    if not text:
+        return []
+    low_msg = text.lower()
+    cleaned = _SPEECH_STOP_PATTERNS.sub(" ", text)
+    cleaned = re.sub(r"[？?！!。，,、；;：:\"'（）()\[\]]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return []
+
+    # 纯问营业时间/地址/Wi-Fi 且未包含常见型号字母数字时，避免误捞商品
+    if any(w in low_msg for w in _SHOP_INFO_ONLY_WORDS) and not re.search(r"[a-zA-Z]\d|\d[a-zA-Z]", cleaned):
+        non_info = re.sub(r"(营业时间|营业|开门|关门|下班|几点|地址|在哪|wi-?fi|无线网|密码|和|与|及)", "", cleaned, flags=re.IGNORECASE).strip()
+        if len(non_info) < 2:
+            return []
+
+    tokens: List[str] = []
+    seen = set()
+    for seg in cleaned.split():
+        # 分离“妙控旋钮V1”为“妙控旋钮”与“V1”，提升中英文型号混合检索命中率
+        sub_parts = re.findall(r"[A-Za-z0-9]+|[\u4e00-\u9fff]+", seg)
+        candidates = [seg] + (sub_parts if len(sub_parts) > 1 else [])
+        for part in candidates:
+            tok = part.strip()
+            low = tok.lower()
+            if len(tok) >= 2 and low not in seen:
+                seen.add(low)
+                tokens.append(tok)
+
+    # 若单个较长中文短语直接查无果，再按常见商品词尾（电机/旋钮/开关/支架/灯/锁/传感器/窗帘/网关）做细拆
+    scored: Dict[int, Tuple[int, Dict[str, Any]]] = {}
+
+    def _add(hits: List[Dict[str, Any]], weight: int) -> None:
+        for rank, it in enumerate(hits):
+            iid = int(it.get("id") or 0)
+            bonus = weight + max(0, 4 - rank)
+            prev = scored.get(iid)
+            scored[iid] = (bonus, it) if prev is None else (prev[0] + bonus, prev[1])
+
+    combo = " ".join(tokens[:6])
+    if combo:
+        hits = storage.search_catalog(combo, limit=limit)
+        if hits:
+            _add(hits, weight=8)
+
+    for tok in tokens[:6]:
+        if tok in _GENERIC_VISUAL_TERMS:
+            continue
+        hits = storage.search_catalog(tok, limit=limit)
+        if hits:
+            _add(hits, weight=6 if re.search(r"[A-Za-z0-9]", tok) else 4)
+
+    # 补充：如“电动窗帘 电机”这类词在库里常写作“窗帘电机”
+    if len(tokens) >= 2 and not scored:
+        for kw in ("窗帘电机", "窗帘", "电机", "旋钮", "开关", "传感器", "门锁", "网关", "筒射灯", "支架"):
+            if kw in text:
+                hits = storage.search_catalog(kw, limit=limit)
+                if hits:
+                    _add(hits, weight=5)
+
+    # 按命中词个数再加权，确保同时包含多个核心词的商品排最前
+    if scored and tokens:
+        for iid, (base_score, it) in list(scored.items()):
+            hay = " ".join(str(it.get(k) or "") for k in ("name", "aliases", "category", "highlights")).lower()
+            overlap = sum(1 for t in tokens[:6] if t.lower() in hay)
+            scored[iid] = (base_score + overlap * 4, it)
+
+    ranked = sorted(scored.values(), key=lambda p: (-p[0], int(p[1].get("id") or 0)))
+    return [p[1] for p in ranked[:limit]]
 
 
 def _is_loopback_client(client_address: Any) -> bool:
@@ -2666,6 +3046,130 @@ def _make_handler_class(ctx: WebAppContext):
                             },
                             "items": items,
                             "reply": reply,
+                        },
+                    )
+                    return
+
+                if path == "/api/sim/tts":
+                    body = self._read_json()
+                    text = str(body.get("text") or "").strip()
+                    if not text:
+                        raise ValueError("缺少播报文本 text")
+                    raw_settings = ctx.get_raw_settings()
+                    api_key = (
+                        str(body.get("api_key") or "").strip()
+                        or raw_settings.get("ocr_api_key")
+                        or ctx.ocr_api_key
+                        or os.environ.get("MODELBEST_API_KEY")
+                    )
+                    base_url = _validate_server_base_url(
+                        raw_settings.get("ocr_base_url")
+                        or ctx.ocr_base_url
+                        or os.environ.get("MODELBEST_BASE_URL")
+                    )
+                    tts_model = str(body.get("model") or "").strip() or None
+                    tts_res = ocr_importer.synthesize_speech_wav(
+                        text=text,
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=tts_model,
+                    )
+                    if not tts_res.get("ok") or not tts_res.get("audio_bytes"):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": tts_res.get("error") or "语音合成失败"},
+                        )
+                        return
+                    self._send_bytes(HTTPStatus.OK, tts_res["audio_bytes"], "audio/wav")
+                    return
+
+                if path == "/api/sim/chat":
+                    body = self._read_json(max_bytes=MAX_UPLOAD_BODY_BYTES)
+                    message = str(body.get("message") or "").strip()
+                    img_b64 = str(body.get("image_base64") or "").strip()
+                    history = body.get("history") if isinstance(body.get("history"), list) else []
+                    if not message and not img_b64:
+                        raise ValueError("请提供语音/文字内容或商品图片")
+
+                    raw_settings = ctx.get_raw_settings()
+                    api_key = (
+                        str(body.get("api_key") or "").strip()
+                        or raw_settings.get("ocr_api_key")
+                        or ctx.ocr_api_key
+                        or os.environ.get("MODELBEST_API_KEY")
+                    )
+                    base_url = _validate_server_base_url(
+                        raw_settings.get("ocr_base_url")
+                        or ctx.ocr_base_url
+                        or os.environ.get("MODELBEST_BASE_URL")
+                    )
+                    vision_model = str(body.get("model") or raw_settings.get("ocr_model") or "").strip() or None
+                    chat_model = str(body.get("chat_model") or "").strip() or None
+
+                    recognized: Dict[str, Any] = {}
+                    matched_raw: List[Dict[str, Any]] = []
+                    used_vision_model = ""
+
+                    if img_b64:
+                        _extract_catalog_image_bytes(img_b64)
+                        desc_res = ocr_importer.describe_product_from_image(
+                            image_base64=img_b64,
+                            note=message,
+                            api_key=api_key,
+                            base_url=base_url,
+                            model=vision_model,
+                        )
+                        if not desc_res.get("ok") or not desc_res.get("item"):
+                            self._send_json(HTTPStatus.BAD_REQUEST, desc_res)
+                            return
+                        rec = dict(desc_res["item"])
+                        used_vision_model = str(desc_res.get("model") or "")
+                        recognized = {
+                            "name": rec.get("name", ""),
+                            "aliases": rec.get("aliases", ""),
+                            "category": rec.get("category", ""),
+                            "highlights": rec.get("highlights", ""),
+                        }
+                        matched_raw, _ = _match_catalog_from_vision(ctx.storage, rec, limit=5)
+
+                    if message and not matched_raw:
+                        matched_raw = _search_catalog_from_speech(ctx.storage, message, limit=8)
+
+                    items = [ctx.attach_image_url(it) for it in matched_raw]
+                    if items:
+                        ctx.set_last_matched_item(items[0])
+
+                    chat_res = ocr_importer.chat_reception_reply(
+                        user_text=message or "顾客举起了画面中的这件商品，请根据商品库如实介绍和报价。",
+                        shop_info=raw_settings,
+                        matched_items=items,
+                        history=history,
+                        visual_desc=recognized or None,
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=chat_model,
+                    )
+                    fallback = False
+                    if chat_res.get("ok") and chat_res.get("reply"):
+                        reply = str(chat_res["reply"])
+                        used_chat_model = str(chat_res.get("model") or "")
+                    else:
+                        fallback = True
+                        used_chat_model = "local-fallback"
+                        reply = _build_simulated_reply(recognized, items)
+
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "reply": reply,
+                            "matched": bool(items),
+                            "count": len(items),
+                            "items": items[:5],
+                            "recognized": recognized,
+                            "chat_model": used_chat_model,
+                            "vision_model": used_vision_model,
+                            "fallback": fallback,
                         },
                     )
                     return
