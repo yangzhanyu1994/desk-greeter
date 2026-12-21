@@ -359,7 +359,7 @@ class DeskGreeterApp:
         if callable(getter):
             matched = getter(max_age_sec=20.0)
         return BoardViewState(
-            shop_name=settings.get("shop_name") or "欢迎光临",
+            shop_name=settings.get("shop_name") or "Aqara智能家居门店",
             status_badge=settings.get("shop_status") or settings.get("status_label") or "AI 接待员在线",
             welcome_text=settings.get("welcome_msg") or settings.get("welcome_message") or "走近或点击下方按钮，开始语音咨询。",
             business_hours=settings.get("open_hours") or settings.get("business_hours") or "09:00 - 21:00",

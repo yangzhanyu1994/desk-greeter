@@ -65,7 +65,7 @@ def wrap_text(text: str, max_chars: int = 16, max_lines: int = 3) -> List[str]:
 class BoardViewState:
     """迎宾屏幕渲染所需的数据模型。"""
 
-    shop_name: str = "欢迎光临"
+    shop_name: str = "Aqara智能家居门店"
     status_badge: str = "值守中"
     welcome_text: str = "走近我，或拿起商品直接问价\n支持随时打断 · 轻触下方交谈"
     business_hours: str = "09:00 - 21:00"
@@ -329,7 +329,7 @@ class BoardUI:
 
         # 2. 极简顶部眉标栏 (y=0..56)
         self._draw_circle_safe(canvas, 34, 28, 4, color=accent, thickness=-1)
-        canvas.draw_string(48, 16, (view.shop_name or "欢迎光临")[:10], color=ivory, scale=0.95)
+        canvas.draw_string(48, 16, (view.shop_name or "Aqara智能家居门店")[:14], color=ivory, scale=0.95)
         canvas.draw_string(230, 20, "AI CONCIERGE", color=subtle, scale=0.65)
 
         # 右侧细边框状态胶囊

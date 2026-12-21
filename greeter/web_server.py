@@ -401,7 +401,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="row-2">
         <div class="field">
           <label for="shopName">店名</label>
-          <input id="shopName" type="text" placeholder="例如：松果精品咖啡">
+          <input id="shopName" type="text" placeholder="例如：Aqara智能家居门店">
         </div>
         <div class="field">
           <label for="statusLabel">待机屏状态标签</label>
@@ -1950,7 +1950,7 @@ def _make_handler_class(ctx: WebAppContext):
                 if path == "/api/notify/test":
                     body = self._read_json()
                     channel = str(body.get("channel") or "").strip() or None
-                    shop_name = ctx.get_raw_settings().get("shop_name") or "DeskGreeter 门店"
+                    shop_name = ctx.get_raw_settings().get("shop_name") or "Aqara智能家居门店"
                     ok, used_channel, detail = ctx._dispatch_notify(
                         title=f"[{shop_name}] 测试通知",
                         message="这是一条来自 DeskGreeter 管理台的测试消息，收到说明通知通道工作正常。",

@@ -145,7 +145,7 @@ def _is_truthy(value: Any) -> bool:
 def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
     """渲染第 6.3 节防胡报价 taskPrompt 模板。"""
     cfg = settings or {}
-    shop_name = str(cfg.get("shop_name") or "本店").strip()
+    shop_name = str(cfg.get("shop_name") or "Aqara智能家居门店").strip()
     welcome = str(
         cfg.get("welcome_message")
         or cfg.get("welcome_msg")
