@@ -560,6 +560,37 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   .tag.ok { background: var(--ok-bg); color: var(--ok); }
   .tag.warn { background: var(--warn-bg); color: var(--warn); }
   .tag.err { background: var(--err-bg); color: var(--err); }
+  .sim-reply {
+    background: var(--obsidian-card);
+    color: #f5f3ee;
+    border: 1px solid rgba(212, 175, 110, 0.45);
+    border-radius: 10px;
+    padding: 12px 14px;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  .sim-reply-label {
+    font-size: 11px;
+    letter-spacing: 0.6px;
+    color: var(--gold-light);
+    margin-bottom: 4px;
+    font-weight: 600;
+  }
+  .sim-meta {
+    margin-top: 8px;
+    font-size: 12px;
+    color: var(--muted);
+    background: #faf9f6;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .sim-match-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+  }
 </style>
 </head>
 <body>
@@ -620,6 +651,28 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div id="liveMatchBox">
         <div class="live-match-empty">前台待机中，客人举物问价时将在此实时呈现核对商品</div>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>模拟顾客拍照问价</h2>
+      <div class="row-2">
+        <div class="field">
+          <label for="simAskFile">换个角度对着商品拍照或选图</label>
+          <input id="simAskFile" type="file" accept="image/*" capture="environment">
+          <div id="simAskPreview" class="qr-preview" style="width:120px;height:120px;margin-top:8px;">暂无测试图片</div>
+        </div>
+        <div>
+          <div class="field">
+            <label for="simAskNote">模拟顾客提问（可选）</label>
+            <input id="simAskNote" type="text" placeholder="例如：这个多少钱？（留空直接看图认物）">
+          </div>
+          <div class="actions">
+            <button type="button" class="btn btn-gold" id="btnSimAsk">拍照问价（模拟顾客）</button>
+          </div>
+          <div class="hint" id="simAskHint">用视觉模型重新看图并检索本地商品库，验证是否命中已入库商品与报价，不会写入或修改库存。</div>
+        </div>
+      </div>
+      <div id="simAskResult" style="margin-top:12px;display:none"></div>
     </div>
 
     <div class="card">
@@ -1586,6 +1639,97 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         .catch(function(e) { showToast(e.message, 'err'); });
     });
 
+    var simAskFile = $('simAskFile');
+    if (simAskFile) {
+      simAskFile.addEventListener('change', function() {
+        var f = this.files[0];
+        var box = $('simAskPreview');
+        if (!f) {
+          box.textContent = '暂无测试图片';
+          return;
+        }
+        fileToDataUrl(f).then(function(url) {
+          box.textContent = '';
+          var img = document.createElement('img');
+          img.src = url;
+          img.alt = '测试商品预览';
+          box.appendChild(img);
+        }).catch(function() {
+          box.textContent = '预览失败';
+        });
+      });
+    }
+
+    var simAskBtn = $('btnSimAsk');
+    if (simAskBtn) {
+      simAskBtn.addEventListener('click', function() {
+        var f = $('simAskFile').files[0];
+        if (!f) { showToast('请先拍摄或选择要测试的商品图片', 'err'); return; }
+        var note = $('simAskNote').value.trim();
+        var resultBox = $('simAskResult');
+        simAskBtn.disabled = true;
+        $('simAskHint').textContent = '正在模拟顾客举物识别并检索门店商品库...';
+        compressImageToDataUrl(f, 1024, 0.82).then(function(dataUrl) {
+          return apiJson('/api/catalog/visual_lookup', {
+            method: 'POST',
+            body: JSON.stringify({
+              image_base64: dataUrl,
+              note: note,
+              model: $('ocrModel').value
+            })
+          });
+        }).then(function(res) {
+          var rec = res.recognized || {};
+          var items = res.items || [];
+          var replyHtml = '<div class="sim-reply">' +
+            '<div class="sim-reply-label">AI 前台模拟答复</div>' +
+            '<div>' + escapeHtml(res.reply || '') + '</div>' +
+            '</div>';
+          var metaParts = [];
+          if (rec.name) metaParts.push('识别品名：' + rec.name);
+          if (rec.aliases) metaParts.push('视觉别名：' + rec.aliases);
+          if (rec.highlights) metaParts.push('外观特征：' + rec.highlights);
+          if (res.model) metaParts.push('模型：' + res.model);
+          var metaHtml = '<div class="sim-meta">' + escapeHtml(metaParts.join(' ｜ ') || '已完成视觉分析') + '</div>';
+          var listHtml = '';
+          if (items.length) {
+            listHtml = '<div class="sim-match-list">' + items.slice(0, 3).map(function(it, idx) {
+              var stText = normalizeStockLabel(it.stock_status);
+              var stCls = stText === '售罄' ? 'err' : (stText === '紧张' ? 'warn' : 'ok');
+              var thumb = it.image_url
+                ? '<img src="' + escapeHtml(it.image_url) + '" alt="">'
+                : '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>';
+              var badge = idx === 0 ? '<span class="tag ok">最佳匹配</span>' : '<span class="tag">候选</span>';
+              var hl = it.highlights ? '<div class="hint" style="margin-top:4px;">' + escapeHtml(it.highlights) + '</div>' : '';
+              return '<div class="live-match-card">' +
+                '<div class="live-match-thumb">' + thumb + '</div>' +
+                '<div class="live-match-info">' +
+                '<div class="live-match-name">' + escapeHtml(it.name || '') + '</div>' +
+                '<div class="live-match-meta">' +
+                '<span class="live-match-price">' + escapeHtml(it.price || '待确认') + '</span>' +
+                '<span class="tag ' + stCls + '">' + escapeHtml(stText) + '</span>' +
+                badge +
+                '</div>' + hl + '</div></div>';
+            }).join('') + '</div>';
+            $('simAskHint').textContent = '已命中库内 ' + items.length + ' 款候选，上方「前台实时问价核对」已同步更新。';
+            showToast('识别命中：' + (items[0].name || '') + '（' + (items[0].price || '待确认') + '）', 'ok');
+            loadState();
+          } else {
+            $('simAskHint').textContent = '视觉分析完成，库内暂未匹配到相同商品（已触发防胡报价保护）。';
+            showToast('未命中库内商品，已按规范拒绝猜测报价');
+          }
+          resultBox.innerHTML = replyHtml + metaHtml + listHtml;
+          resultBox.style.display = 'block';
+        }).catch(function(e) {
+          var errMsg = formatOcrError(e.message);
+          $('simAskHint').textContent = '问价测试失败：' + errMsg;
+          showToast(errMsg, 'err');
+        }).finally(function() {
+          simAskBtn.disabled = false;
+        });
+      });
+    }
+
     loadState();
   }
 
@@ -1677,6 +1821,129 @@ def _validate_server_base_url(url: Optional[str]) -> Optional[str]:
     if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
         raise ValueError("OCR 服务地址 ocr_base_url 必须以 http:// 或 https:// 开头")
     return cleaned
+
+
+_GENERIC_VISUAL_TERMS = frozenset({
+    "黑色", "白色", "灰色", "银色", "金色", "红色", "蓝色", "绿色", "黄色", "粉色", "棕色",
+    "透明", "深色", "浅色", "纯色", "金属", "金属材质", "塑料", "塑料材质", "玻璃", "木质",
+    "布艺", "圆形", "方形", "长方形", "椭圆形", "简约", "简约设计", "现代", "经典", "小巧",
+    "便携", "新款", "通用", "日用", "日用百货", "其他", "未知", "待确认",
+})
+
+
+def _split_visual_terms(text: Any) -> List[str]:
+    """将逗号/顿号/空格分隔的外观词切分为去重后的有效词列表（过滤过短单字）。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    seen = set()
+    terms: List[str] = []
+    for part in re.split(r"[,，、;；/|\\\s]+", raw):
+        tok = part.strip()
+        low = tok.lower()
+        if len(tok) >= 2 and low not in seen:
+            seen.add(low)
+            terms.append(tok)
+    return terms
+
+
+def _match_catalog_from_vision(
+    storage: Any,
+    recognized: Dict[str, Any],
+    limit: int = 5,
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """根据视觉模型提取的名称、别名与外观词检索商品库，避免纯泛色词误命中。"""
+    rec_name = str(recognized.get("name") or "").strip()
+    alias_terms = _split_visual_terms(recognized.get("aliases"))
+    highlight_terms = _split_visual_terms(recognized.get("highlights"))
+    specific_highlights = [t for t in highlight_terms if t not in _GENERIC_VISUAL_TERMS]
+
+    strong_terms: List[str] = []
+    seen_strong = set()
+    for t in ([rec_name] if len(rec_name) >= 2 else []) + alias_terms:
+        low = t.lower()
+        if low not in seen_strong:
+            seen_strong.add(low)
+            strong_terms.append(t)
+
+    scored: Dict[int, Tuple[int, Dict[str, Any]]] = {}
+
+    def _add_hits(hits: List[Dict[str, Any]], weight: int) -> None:
+        for rank, item in enumerate(hits):
+            item_id = int(item.get("id") or 0)
+            bonus = weight + max(0, 3 - rank)
+            prev = scored.get(item_id)
+            if prev is None:
+                scored[item_id] = (bonus, item)
+            else:
+                scored[item_id] = (prev[0] + bonus, prev[1])
+
+    # 第一轮：按识别名称与别名逐个强匹配
+    for idx, term in enumerate(strong_terms[:6]):
+        hits = storage.search_catalog(term, limit=limit)
+        if hits:
+            _add_hits(hits, weight=10 if idx == 0 and term == rec_name else 6)
+
+    # 第二轮：无命中时尝试具体外观短语（排除纯颜色/材质泛词，避免误匹配无关商品）
+    if not scored and specific_highlights:
+        for term in specific_highlights[:6]:
+            hits = storage.search_catalog(term, limit=limit)
+            if hits:
+                _add_hits(hits, weight=4)
+
+    # 第三轮：仍有多个具体词但单短语未命中时，组合 AND/OR 检索并要求至少 2 个具体词重合
+    feature_pool = strong_terms + specific_highlights
+    if not scored and len(feature_pool) >= 2:
+        combo = " ".join(feature_pool[:8])
+        candidates = storage.search_catalog(combo, limit=limit)
+        for item in candidates:
+            haystack = " ".join(
+                str(item.get(k) or "") for k in ("name", "aliases", "category", "highlights")
+            ).lower()
+            overlap = sum(1 for tok in feature_pool[:8] if tok.lower() in haystack)
+            if overlap >= 2:
+                _add_hits([item], weight=overlap * 3)
+
+    # 对候选池叠加外观词重合分，保证最匹配的外观排第 1
+    if scored and highlight_terms:
+        for item_id, (base_score, item) in list(scored.items()):
+            haystack = " ".join(
+                str(item.get(k) or "") for k in ("name", "aliases", "category", "highlights")
+            ).lower()
+            extra = sum(1 for tok in highlight_terms[:8] if tok.lower() in haystack)
+            scored[item_id] = (base_score + extra, item)
+
+    ranked = sorted(scored.values(), key=lambda pair: (-pair[0], int(pair[1].get("id") or 0)))
+    return [pair[1] for pair in ranked[:limit]], feature_pool[:8]
+
+
+def _build_simulated_reply(recognized: Dict[str, Any], items: List[Dict[str, Any]]) -> str:
+    """按门店数据库真实记录合成模拟接待员口播，严禁使用视觉模型猜测价格。"""
+    if not items:
+        rec_name = str(recognized.get("name") or "").strip()
+        prefix = f"画面看起来像「{rec_name}」，但" if rec_name else ""
+        return f"{prefix}门店商品库中暂未查到对应记录，为避免报错价，您可以扫码联系老板为您核实。"
+
+    top = items[0]
+    name = str(top.get("name") or "该商品").strip()
+    price = str(top.get("price") or "").strip()
+    raw_status = str(top.get("stock_status") or "在售").strip()
+    status_map = {
+        "in_stock": "在售",
+        "sold_out": "售罄",
+        "out_of_stock": "售罄",
+        "low_stock": "紧张",
+        "limited": "紧张",
+        "unknown": "待确认",
+    }
+    status = status_map.get(raw_status.lower(), raw_status or "在售")
+    if not price or price == "待确认":
+        return f"这款匹配到门店商品「{name}」，但标价目前为待确认，我不便猜测价格，请扫码联系老板为您核实。"
+    if status == "售罄":
+        return f"这款是「{name}」，店内标价 {price}，目前暂时售罄，您可以扫码联系老板预留或补货。"
+    if status == "紧张":
+        return f"这款是「{name}」，店内标价 {price}，目前库存紧张，建议您尽快确认。"
+    return f"这款是「{name}」，店内标价 {price}，目前在售。"
 
 
 def _is_loopback_client(client_address: Any) -> bool:
@@ -2340,6 +2607,65 @@ def _make_handler_class(ctx: WebAppContext):
                             "model": desc_res.get("model", ""),
                             "item": item,
                             "voice_note": desc_res.get("voice_note", {}),
+                        },
+                    )
+                    return
+
+                if path == "/api/catalog/visual_lookup":
+                    body = self._read_json(max_bytes=MAX_UPLOAD_BODY_BYTES)
+                    img_b64 = str(body.get("image_base64") or "")
+                    if not img_b64:
+                        raise ValueError("缺少 image_base64 图片数据")
+                    _extract_catalog_image_bytes(img_b64)
+                    note = str(body.get("note") or "").strip()
+
+                    raw_settings = ctx.get_raw_settings()
+                    api_key = (
+                        str(body.get("api_key") or "").strip()
+                        or raw_settings.get("ocr_api_key")
+                        or ctx.ocr_api_key
+                        or os.environ.get("MODELBEST_API_KEY")
+                    )
+                    base_url = _validate_server_base_url(
+                        raw_settings.get("ocr_base_url")
+                        or ctx.ocr_base_url
+                        or os.environ.get("MODELBEST_BASE_URL")
+                    )
+                    model = str(body.get("model") or raw_settings.get("ocr_model") or "").strip() or None
+
+                    desc_res = ocr_importer.describe_product_from_image(
+                        image_base64=img_b64,
+                        note=note,
+                        api_key=api_key,
+                        base_url=base_url,
+                        model=model,
+                    )
+                    if not desc_res.get("ok") or not desc_res.get("item"):
+                        self._send_json(HTTPStatus.BAD_REQUEST, desc_res)
+                        return
+
+                    rec = dict(desc_res["item"])
+                    matched_raw, search_terms = _match_catalog_from_vision(ctx.storage, rec, limit=5)
+                    items = [ctx.attach_image_url(it) for it in matched_raw]
+                    if items:
+                        ctx.set_last_matched_item(items[0])
+                    reply = _build_simulated_reply(rec, items)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "model": desc_res.get("model", ""),
+                            "matched": bool(items),
+                            "count": len(items),
+                            "search_terms": search_terms,
+                            "recognized": {
+                                "name": rec.get("name", ""),
+                                "aliases": rec.get("aliases", ""),
+                                "category": rec.get("category", ""),
+                                "highlights": rec.get("highlights", ""),
+                            },
+                            "items": items,
+                            "reply": reply,
                         },
                     )
                     return

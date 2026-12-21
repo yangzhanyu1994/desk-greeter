@@ -818,6 +818,61 @@ class TestWebServerE2E(unittest.TestCase):
         self.assertEqual(st_data["last_matched_item"]["price"], "10元")
         self.assertIsNone(self.ctx.get_last_matched_item(max_age_sec=0.0))
 
+        # 10b. POST /api/catalog/visual_lookup 模拟顾客换角度拍照问价（命中 + 防胡报价未命中）
+        re_angle_resp = {
+            "ok": True,
+            "model": "MiniCPM-V-4.7-35B-A3B",
+            "item": {
+                "name": "纯白手冲马克杯",
+                "aliases": "白杯子,哑光马克杯",
+                "category": "日用",
+                "price": "999元",  # 故意模拟模型瞎猜价格，必须以数据库 10元 为准
+                "stock_status": "在售",
+                "highlights": "白色釉面,圆弧手柄,哑光杯身",
+            },
+            "voice_note": {"price": "", "stock_status": ""},
+            "error": "",
+        }
+        before_count = len(self.store.list_catalog_items())
+        with mock.patch.object(ocr_importer, "describe_product_from_image", return_value=re_angle_resp):
+            st, vl_hit = self._json_post(
+                "/api/catalog/visual_lookup",
+                {"image_base64": b64_png, "note": "这个多少钱"},
+            )
+        self.assertEqual(st, 200)
+        self.assertTrue(vl_hit["ok"])
+        self.assertTrue(vl_hit["matched"])
+        self.assertEqual(vl_hit["items"][0]["id"], qa_id)
+        self.assertEqual(vl_hit["items"][0]["price"], "10元")
+        self.assertIn("10元", vl_hit["reply"])
+        self.assertNotIn("999元", vl_hit["reply"])
+        self.assertEqual(len(self.store.list_catalog_items()), before_count)
+
+        miss_resp = {
+            "ok": True,
+            "model": "MiniCPM-V-4.7-35B-A3B",
+            "item": {
+                "name": "白色办公剪刀",
+                "aliases": "剪刀,文具剪",
+                "category": "文具",
+                "price": "待确认",
+                "stock_status": "在售",
+                "highlights": "白色,塑料材质,简约",
+            },
+            "voice_note": {"price": "", "stock_status": ""},
+            "error": "",
+        }
+        with mock.patch.object(ocr_importer, "describe_product_from_image", return_value=miss_resp):
+            st, vl_miss = self._json_post(
+                "/api/catalog/visual_lookup",
+                {"image_base64": b64_png},
+            )
+        self.assertEqual(st, 200)
+        self.assertTrue(vl_miss["ok"])
+        self.assertFalse(vl_miss["matched"])
+        self.assertEqual(vl_miss["count"], 0)
+        self.assertIn("老板", vl_miss["reply"])
+
         # 删除商品时安全清理对应图片文件
         st, raw_del, _ = self._req("DELETE", f"/api/catalog?id={qa_id}")
         self.assertEqual(st, 200)
