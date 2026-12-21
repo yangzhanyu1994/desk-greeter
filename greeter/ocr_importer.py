@@ -1,7 +1,7 @@
 """价目表与菜单图片 OCR 导入模块（纯 Python 标准库，零第三方依赖）。
 
-支持调用兼容 OpenAI chat/completions 协议的 MAP API（如 MiniCPM-OCR-1.0 /
-MiniCPM-V-4.7），并内置可独立单测的 JSON 围栏/导语剥离解析器，将识别结果
+支持调用兼容 OpenAI chat/completions 协议的 MAP API（如 MiniCPM-V-4.7-35B-A3B /
+MiniCPM-V-4.7-1B / MiniCPM-OCR-1.0），并内置可独立单测的 JSON 围栏/导语剥离解析器，将识别结果
 规范化为结构化商品列表：
     [{name, aliases, category, price, stock_status, highlights}]
 
@@ -22,7 +22,7 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_MAP_BASE_URL = "https://api.modelbest.cn/v1"
-DEFAULT_OCR_MODEL = "MiniCPM-V-4.7"
+DEFAULT_OCR_MODEL = "MiniCPM-V-4.7-35B-A3B"
 DEFAULT_TIMEOUT_SEC = 45
 MAX_IMAGE_BYTES = 8 * 1024 * 1024  # 8 MB 原始图片上限
 
@@ -516,7 +516,7 @@ def describe_product_from_image(
         note: 店主口语备注（如“这个卖10元”“售罄了”）
         api_key: MAP API Key，留空则读取环境变量 MODELBEST_API_KEY
         base_url: MAP OpenAI 兼容端点基地址
-        model: 视觉模型名，默认 MiniCPM-V-4.7
+        model: 视觉模型名，默认 MiniCPM-V-4.7-35B-A3B
         timeout: 请求超时秒数
         http_sender: 可注入 HTTP 发送器，签名为 (url, body, headers, timeout) -> (status, text)
 

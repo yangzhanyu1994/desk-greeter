@@ -781,12 +781,12 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="field">
           <label for="ocrModel">视觉 / OCR 模型</label>
-          <input id="ocrModel" type="text" list="ocrModelList" value="MiniCPM-V-4.7" placeholder="选择或输入自定义模型名">
+          <input id="ocrModel" type="text" list="ocrModelList" value="MiniCPM-V-4.7-35B-A3B" placeholder="选择或输入自定义模型名">
           <datalist id="ocrModelList">
-            <option value="MiniCPM-V-4.7"></option>
-            <option value="MiniCPM-OCR-1.0"></option>
             <option value="MiniCPM-V-4.7-35B-A3B"></option>
             <option value="MiniCPM-V-4.7-1B"></option>
+            <option value="MiniCPM-OCR-1.0"></option>
+            <option value="MiniCPM-o-5.0"></option>
           </datalist>
         </div>
       </div>
@@ -1428,6 +1428,9 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       var text = String(msg || '未知错误');
       if (text.indexOf('MODELBEST_API_KEY') !== -1 || text.indexOf('API Key') !== -1) {
         return text + '（请前往「通知与硬件」填写 MAP API Key）';
+      }
+      if (text.indexOf('model_not_found') !== -1) {
+        return text + '（请在下方「视觉 / OCR 模型」中改用 MiniCPM-V-4.7-35B-A3B、MiniCPM-V-4.7-1B 或 MiniCPM-OCR-1.0）';
       }
       return text;
     }

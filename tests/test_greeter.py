@@ -509,6 +509,7 @@ class TestOcrImporter(unittest.TestCase):
         self.assertEqual(items[0]["stock_status"], "售罄")
 
     def test_missing_key_and_secret_redaction(self) -> None:
+        self.assertEqual(ocr_importer.DEFAULT_OCR_MODEL, "MiniCPM-V-4.7-35B-A3B")
         with mock.patch.dict(os.environ, {"MODELBEST_API_KEY": ""}, clear=False):
             res = ocr_importer.import_catalog_from_image(
                 base64.b64encode(MINIMAL_PNG_BYTES).decode("ascii"),
@@ -764,7 +765,7 @@ class TestWebServerE2E(unittest.TestCase):
         # 10. POST /api/catalog/quick_add 自动入库 + 外观词 lookup_catalog 命中 10元
         fake_resp = {
             "ok": True,
-            "model": "MiniCPM-V-4.7",
+            "model": "MiniCPM-V-4.7-35B-A3B",
             "item": {
                 "name": "白色陶瓷马克杯",
                 "aliases": "白杯子,陶瓷杯,圆耳马克杯",
