@@ -193,9 +193,39 @@ if [[ "${TEMP_FOUND}" -eq 0 ]]; then
   printf 'SoC 温度: 未检测到 /sys/class/thermal/thermal_zone*/temp\n'
 fi
 
+if command -v df >/dev/null 2>&1; then
+  printf '磁盘空间 (df -h):\n'
+  DF_TARGETS=("/")
+  if [[ -d /maixapp/apps ]]; then
+    DF_TARGETS+=("/maixapp/apps")
+  fi
+  df -h "${DF_TARGETS[@]}" 2>/dev/null | sed 's/^/  /' || true
+  for target in "${DF_TARGETS[@]}"; do
+    AVAIL_KB="$(df -Pk "${target}" 2>/dev/null | awk 'NR==2 { print $4 }' || echo '')"
+    if [[ "${AVAIL_KB}" =~ ^[0-9]+$ ]]; then
+      AVAIL_MB=$((AVAIL_KB / 1024))
+      if [[ "${AVAIL_MB}" -lt 1024 ]]; then
+        warn "磁盘路径 ${target} 剩余空间偏低 (${AVAIL_MB} MB < 1024 MB)，请留意商品照片占用"
+      else
+        ok "磁盘路径 ${target} 剩余空间充足 (${AVAIL_MB} MB)"
+      fi
+    fi
+  done
+else
+  warn "系统无 df 命令"
+fi
+
 if [[ -f "${BUSY_LOCK}" ]]; then
   LOCK_PID="$(tr -d '[:space:]' < "${BUSY_LOCK}" || true)"
-  warn "发现 busy 锁文件 ${BUSY_LOCK} (内容: ${LOCK_PID:-空})"
+  if [[ "${LOCK_PID}" =~ ^[0-9]+$ ]]; then
+    if kill -0 "${LOCK_PID}" 2>/dev/null; then
+      warn "发现活跃进程 busy 锁 ${BUSY_LOCK} (pid=${LOCK_PID}，进程仍在运行)"
+    else
+      warn "发现疑似残留死锁 ${BUSY_LOCK} (pid=${LOCK_PID} 已不存在，请确认无任务后手动清理)"
+    fi
+  else
+    warn "发现格式异常的 busy 锁文件 ${BUSY_LOCK} (内容: ${LOCK_PID:-空})"
+  fi
 else
   ok "未发现残留 busy 锁 (${BUSY_LOCK})"
 fi

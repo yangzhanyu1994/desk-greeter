@@ -407,7 +407,9 @@ class GreeterStorage:
     ) -> list[dict[str, Any]]:
         """按关键词检索商品（匹配 name / aliases / category / highlights）。
 
-        多个空格分隔的词按 AND 逻辑匹配任意字段；按名称命中优先级排序。
+        多个空格分隔的词优先按严格 AND 逻辑匹配任意字段并按名称命中优先级排序；
+        若 AND 结果为空且存在多个关键词，自动回退为 OR 命中（仅返回库内真实记录），
+        按命中关键词数降序、更新时间降序排序。
         """
         safe_limit = max(1, min(int(limit), 100))
         cleaned = (query or "").strip()
@@ -421,23 +423,31 @@ class GreeterStorage:
                 ).fetchall()
                 return [_row_to_catalog_dict(r) for r in rows]
 
-            tokens = [tok for tok in cleaned.split() if tok]
-            clauses = [base_clause]
-            params: list[Any] = []
+            seen_tokens: set[str] = set()
+            tokens: list[str] = []
+            for tok in cleaned.split():
+                low = tok.lower()
+                if low and low not in seen_tokens:
+                    seen_tokens.add(low)
+                    tokens.append(low)
+
+            token_expr = (
+                "(LOWER(name) LIKE ? OR LOWER(aliases) LIKE ? "
+                "OR LOWER(category) LIKE ? OR LOWER(highlights) LIKE ?)"
+            )
+            and_clauses = [base_clause]
+            and_params: list[Any] = []
             for tok in tokens:
-                pattern = f"%{tok.lower()}%"
-                clauses.append(
-                    "(LOWER(name) LIKE ? OR LOWER(aliases) LIKE ? "
-                    "OR LOWER(category) LIKE ? OR LOWER(highlights) LIKE ?)"
-                )
-                params.extend([pattern, pattern, pattern, pattern])
+                pattern = f"%{tok}%"
+                and_clauses.append(token_expr)
+                and_params.extend([pattern, pattern, pattern, pattern])
 
             full_pattern = f"%{cleaned.lower()}%"
             order_params = [cleaned.lower(), full_pattern, full_pattern, safe_limit]
             rows = self._conn.execute(
                 f"""
                 SELECT * FROM catalog_items
-                WHERE {' AND '.join(clauses)}
+                WHERE {' AND '.join(and_clauses)}
                 ORDER BY
                     CASE
                         WHEN LOWER(name) = ? THEN 0
@@ -448,8 +458,40 @@ class GreeterStorage:
                     id ASC
                 LIMIT ?
                 """,
-                tuple(params + order_params),
+                tuple(and_params + order_params),
             ).fetchall()
+
+            # 多关键词 AND 无命中时回退 OR，缓解中文口语修饰词导致漏召回
+            if not rows and len(tokens) > 1:
+                or_clauses: list[str] = []
+                or_params: list[Any] = []
+                score_parts: list[str] = []
+                score_params: list[Any] = []
+                for tok in tokens:
+                    pattern = f"%{tok}%"
+                    or_clauses.append(token_expr)
+                    or_params.extend([pattern, pattern, pattern, pattern])
+                    score_parts.append(f"CASE WHEN {token_expr} THEN 1 ELSE 0 END")
+                    score_params.extend([pattern, pattern, pattern, pattern])
+
+                score_expr = " + ".join(score_parts)
+                rows = self._conn.execute(
+                    f"""
+                    SELECT *, ({score_expr}) AS _match_count
+                    FROM catalog_items
+                    WHERE {base_clause} AND ({' OR '.join(or_clauses)})
+                    ORDER BY _match_count DESC, updated_at DESC, id ASC
+                    LIMIT ?
+                    """,
+                    tuple(score_params + or_params + [safe_limit]),
+                ).fetchall()
+                results: list[dict[str, Any]] = []
+                for r in rows:
+                    item = _row_to_catalog_dict(r)
+                    item.pop("_match_count", None)
+                    results.append(item)
+                return results
+
             return [_row_to_catalog_dict(r) for r in rows]
 
     # ------------------------------------------------------------------

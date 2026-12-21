@@ -298,10 +298,17 @@ class O5Supervisor:
 
         new_text = ""
         if stat.st_size > self._log_offset:
+            max_chunk_bytes = 64 * 1024
             try:
+                unread = stat.st_size - self._log_offset
                 with path.open("rb") as f:
-                    f.seek(self._log_offset)
-                    chunk = f.read(stat.st_size - self._log_offset)
+                    if unread > max_chunk_bytes:
+                        # 防止报错刷屏导致单次读入过大占用 1GB RAM 设备内存
+                        f.seek(stat.st_size - max_chunk_bytes)
+                        chunk = f.read(max_chunk_bytes)
+                    else:
+                        f.seek(self._log_offset)
+                        chunk = f.read(unread)
                 self._log_offset = stat.st_size
                 new_text = chunk.decode("utf-8", errors="ignore")
             except OSError:

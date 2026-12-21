@@ -502,11 +502,14 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           <input id="ocrFileInput" type="file" accept="image/*" capture="environment">
         </div>
         <div class="field">
-          <label for="ocrModel">OCR 模型</label>
-          <select id="ocrModel">
-            <option value="MiniCPM-V-4.7">MiniCPM-V-4.7</option>
-            <option value="MiniCPM-OCR-1.0">MiniCPM-OCR-1.0</option>
-          </select>
+          <label for="ocrModel">视觉 / OCR 模型</label>
+          <input id="ocrModel" type="text" list="ocrModelList" value="MiniCPM-V-4.7" placeholder="选择或输入自定义模型名">
+          <datalist id="ocrModelList">
+            <option value="MiniCPM-V-4.7"></option>
+            <option value="MiniCPM-OCR-1.0"></option>
+            <option value="MiniCPM-V-4.7-35B-A3B"></option>
+            <option value="MiniCPM-V-4.7-1B"></option>
+          </datalist>
         </div>
       </div>
       <div class="actions">
@@ -1075,6 +1078,14 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     });
 
     // 拍照说价 · 一键入库
+    function formatOcrError(msg) {
+      var text = String(msg || '未知错误');
+      if (text.indexOf('MODELBEST_API_KEY') !== -1 || text.indexOf('API Key') !== -1) {
+        return text + '（请前往「通知与硬件」填写 MAP API Key）';
+      }
+      return text;
+    }
+
     var quickFileInput = $('quickAddFile');
     if (quickFileInput) {
       quickFileInput.addEventListener('change', function() {
@@ -1085,7 +1096,11 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           return;
         }
         fileToDataUrl(f).then(function(url) {
-          box.innerHTML = '<img src="' + url + '" alt="商品预览">';
+          box.textContent = '';
+          var img = document.createElement('img');
+          img.src = url;
+          img.alt = '商品预览';
+          box.appendChild(img);
         }).catch(function() {
           box.textContent = '预览失败';
         });
@@ -1159,6 +1174,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
             $('quickAddHint').textContent = okMsg + '。外观关键词：' + (it.aliases || '');
             showToast(okMsg, 'ok');
             $('quickAddNote').value = '';
+            if (quickFileInput) quickFileInput.value = '';
+            $('quickAddPreview').textContent = '暂无商品图片';
             loadState();
           } else {
             $('itemId').value = '';
@@ -1172,8 +1189,9 @@ ADMIN_HTML = r"""<!DOCTYPE html>
             showToast('识别完成，请确认后保存');
           }
         }).catch(function(e) {
-          $('quickAddHint').textContent = '识别失败：' + e.message;
-          showToast(e.message, 'err');
+          var errMsg = formatOcrError(e.message);
+          $('quickAddHint').textContent = '识别失败：' + errMsg;
+          showToast(errMsg, 'err');
         }).finally(function() {
           quickAddBtn.disabled = false;
         });
@@ -1200,8 +1218,9 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         $('ocrPreviewWrap').style.display = 'block';
         $('btnSaveOcrBatch').style.display = pendingOcrItems.length ? 'inline-flex' : 'none';
       }).catch(function(e) {
-        $('ocrHint').textContent = '识别失败：' + e.message;
-        showToast(e.message, 'err');
+        var errMsg = formatOcrError(e.message);
+        $('ocrHint').textContent = '识别失败：' + errMsg;
+        showToast(errMsg, 'err');
       });
     });
 

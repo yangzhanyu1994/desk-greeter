@@ -172,6 +172,19 @@ class TestStorage(unittest.TestCase):
         self.assertEqual(len(self.store.search_catalog("意式咖啡", enabled_only=False)), 2)
         self.assertEqual(len(self.store.search_catalog("不存在商品")), 0)
 
+        # 多词 AND 为空时回退 OR 命中（仅返回库内真实商品）
+        self.store.add_catalog_item(
+            name="便携保温杯",
+            aliases="水杯,随行杯",
+            category="日用",
+            price="89元",
+            highlights="哑光质感",
+        )
+        or_hits = self.store.search_catalog("黑色 保温杯")
+        self.assertEqual(len(or_hits), 1)
+        self.assertEqual(or_hits[0]["name"], "便携保温杯")
+        self.assertNotIn("_match_count", or_hits[0])
+
         self.assertTrue(self.store.delete_catalog_item(item2["id"]))
         self.assertIsNone(self.store.get_catalog_item(item2["id"]))
 
@@ -606,7 +619,8 @@ class TestWebServerE2E(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=5) as resp:
                 return resp.status, resp.read(), dict(resp.headers)
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read(), dict(exc.headers)
+            with exc:
+                return exc.code, exc.read(), dict(exc.headers)
 
     def _json_post(self, path: str, payload: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -968,6 +982,18 @@ class TestSupervisor(unittest.TestCase):
             self.assertIn("terminate", hanging_proc.events)
             self.assertIn("kill", hanging_proc.events)
             self.assertIn("wait", hanging_proc.events)
+
+            # 日志单次增量超过 64KB 时仅读尾部并推进偏移量
+            big_log = Path(tmp) / "big_o5.log"
+            big_log.write_text("", encoding="utf-8")
+            clock3 = FakeClock(400.0)
+            proc3 = FakeProcess()
+            sup3 = self._make_sup(big_log, clock3, proc3)
+            sup3._prepare_hardware_and_launch("vision_auto")
+            noise = "x" * (100 * 1024) + "\nHTTP 401 Unauthorized\n"
+            big_log.write_text(noise, encoding="utf-8")
+            self.assertEqual(sup3.evaluate_once(), "auth_error")
+            self.assertEqual(sup3._log_offset, big_log.stat().st_size)
 
 
 class TestBoardAndBusyLock(unittest.TestCase):

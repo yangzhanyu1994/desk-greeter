@@ -445,6 +445,8 @@ class DeskGreeterApp:
 
             self._open_hardware()
             last_ui_refresh = 0.0
+            cam_fail_count = 0
+            max_cam_failures = 5
             self._log("进入板端守门待机主循环。")
 
             while not self._stop_event.is_set():
@@ -455,7 +457,17 @@ class DeskGreeterApp:
                 self._refresh_thresholds_from_settings(settings)
 
                 if self._cam is None:
-                    self._open_hardware()
+                    try:
+                        self._open_hardware()
+                        cam_fail_count = 0
+                    except Exception as exc:
+                        cam_fail_count += 1
+                        self._log(f"打开摄像头失败 ({cam_fail_count}/{max_cam_failures}): {exc}")
+                        if cam_fail_count >= max_cam_failures:
+                            self.guard.enter_error_recover(reason=f"camera_open_failed:{exc}", now=now)
+                            cam_fail_count = 0
+                        time.sleep(0.5)
+                        continue
 
                 # 读取触屏事件
                 if self._ts is not None:
@@ -481,8 +493,19 @@ class DeskGreeterApp:
                     and self._detector is not None
                     and self.guard.state == GuardState.STANDBY
                 ):
-                    img = self._cam.read()
+                    try:
+                        img = self._cam.read()
+                    except Exception as exc:
+                        cam_fail_count += 1
+                        self._log(f"读取摄像头帧失败 ({cam_fail_count}/{max_cam_failures}): {exc}")
+                        self._release_camera_for_o5()
+                        if cam_fail_count >= max_cam_failures:
+                            self.guard.enter_error_recover(reason=f"camera_read_failed:{exc}", now=now)
+                            cam_fail_count = 0
+                        time.sleep(0.5)
+                        continue
                     if img is not None:
+                        cam_fail_count = 0
                         objs = self._detector.detect(img, conf_th=0.5, iou_th=0.45)
                         ratios = []
                         for obj in objs:
