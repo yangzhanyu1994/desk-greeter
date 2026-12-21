@@ -1,6 +1,7 @@
 """DeskGreeter 内置行业人设一键预设。
 
-提供 4 套可直接启用的行业模板：
+提供 5 套可直接启用的行业模板：
+- smart_home: 智能家居体验店
 - retail: 零售体验店
 - cafe: 咖啡烘焙
 - studio: 工作室展厅
@@ -19,6 +20,71 @@ from greeter.storage import GreeterStorage
 DEFAULT_VOICE = "builtin:zh-female-bright"
 
 PRESETS: dict[str, dict[str, Any]] = {
+    "smart_home": {
+        "id": "smart_home",
+        "label": "智能家居体验店",
+        "shop_name": "Aqara智能家居门店",
+        "welcome_message": "您好，欢迎来到 Aqara 智能家居门店！想了解智能门锁、窗帘电机还是全屋灯光方案？",
+        "status_label": "营业中 · 智能导购在线",
+        "business_hours": "周一至周日 10:00 - 21:00",
+        "address": "智能家居体验馆一层展厅",
+        "contact_note": "如需预约免费上门勘测、全屋定制报价或售后安装，请扫码联系店长或留下联系方式。",
+        "voice": DEFAULT_VOICE,
+        "faq": [
+            {"q": "支持哪些智能家居生态接入？", "a": "主流产品支持 Apple Home、米家或 Matter 生态联动，具体兼容性可按型号为您核对。"},
+            {"q": "可以预约免费上门勘测吗？", "a": "可以预约免费上门勘测与全屋方案设计，请留下姓名、联系方式和户型信息，店长会尽快对接。"},
+            {"q": "安装和质保政策怎么算？", "a": "具体安装费用、上门周期及质保年限以产品型号与门店合同为准，如需确认可通知店长为您核实。"},
+            {"q": "展厅可以现场体验实物吗？", "a": "欢迎现场体验智能门锁、人体存在传感器、窗帘联动与情景面板灯光场景。"},
+        ],
+        "prompt_rules": "严格区分单品标价与全屋定制报价；遇到全屋改造、户型搭配或上门安装类需求时，积极引导访客留资预约店长上门勘测；严禁私自承诺折扣、赠品与安装工期。",
+        "sample_catalog": [
+            {
+                "name": "智能门锁 D200i",
+                "aliases": "门锁,人脸门锁,D200i,智能锁",
+                "category": "智能安防",
+                "price": "待确认",
+                "stock_status": "在售",
+                "highlights": "黑色磨砂竖长面板，支持人脸识别与多种开锁方式，适合入户门现场体验",
+                "enabled": True,
+            },
+            {
+                "name": "人体存在传感器 FP2",
+                "aliases": "存在传感器,人体传感器,FP2,毫米波",
+                "category": "传感联动",
+                "price": "待确认",
+                "stock_status": "在售",
+                "highlights": "白色小巧方形圆角机身，可旋转磁吸底座，支持分区存在检测与灯光联动",
+                "enabled": True,
+            },
+            {
+                "name": "智能窗帘伴侣 E1",
+                "aliases": "窗帘电机,窗帘伴侣,E1,轨道电机",
+                "category": "智能窗帘",
+                "price": "待确认",
+                "stock_status": "在售",
+                "highlights": "白色柱状机身配双挂钩夹具，免改轨道快速挂装，支持定时与语音开合",
+                "enabled": True,
+            },
+            {
+                "name": "智能墙壁开关 H1（零火版）",
+                "aliases": "墙壁开关,H1,零火开关,智能开关",
+                "category": "全屋灯光",
+                "price": "待确认",
+                "stock_status": "在售",
+                "highlights": "86 型方框按键面板，极简哑光质感，多键可选，需结合现场零火线确认",
+                "enabled": True,
+            },
+            {
+                "name": "智能情景面板 S1 Plus",
+                "aliases": "情景面板,中控屏,S1 Plus,S1,触控面板",
+                "category": "中控面板",
+                "price": "待确认",
+                "stock_status": "紧张",
+                "highlights": "横屏彩色触控玻璃面板，深灰窄边框，可集中控制灯光、窗帘与全屋场景",
+                "enabled": True,
+            },
+        ],
+    },
     "retail": {
         "id": "retail",
         "label": "零售体验店",
@@ -241,7 +307,7 @@ PRESETS: dict[str, dict[str, Any]] = {
     },
 }
 
-PRESET_ORDER = ("retail", "cafe", "studio", "study_clinic")
+PRESET_ORDER = ("smart_home", "retail", "cafe", "studio", "study_clinic")
 
 
 def list_presets() -> list[dict[str, Any]]:

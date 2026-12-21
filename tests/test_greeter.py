@@ -274,9 +274,10 @@ class TestPresets(unittest.TestCase):
 
     def test_four_presets_complete(self) -> None:
         items = presets.list_presets()
-        self.assertEqual(len(items), 4)
+        self.assertEqual(len(items), 5)
+        self.assertEqual(items[0]["id"], "smart_home")
         ids = {p["id"] for p in items}
-        self.assertEqual(ids, {"retail", "cafe", "studio", "study_clinic"})
+        self.assertEqual(ids, {"smart_home", "retail", "cafe", "studio", "study_clinic"})
 
         required_keys = {
             "id",
@@ -656,7 +657,7 @@ class TestWebServerE2E(unittest.TestCase):
         self.assertEqual(st, 200)
         state = json.loads(raw.decode("utf-8"))
         self.assertTrue(state["ok"])
-        self.assertEqual(len(state["presets"]), 4)
+        self.assertEqual(len(state["presets"]), 5)
 
         # 3. POST /api/settings -> 触发 safe_sync
         st, res = self._json_post(
@@ -1030,9 +1031,13 @@ class TestBoardAndBusyLock(unittest.TestCase):
             matched_item_price="10元",
             matched_item_image_path="/tmp/nonexistent.png",
             matched_item_status="在售",
+            anim_phase=2,
+            presence_progress=0.6,
         )
         self.assertEqual(view.matched_item_name, "白色陶瓷马克杯")
         self.assertEqual(view.matched_item_price, "10元")
+        self.assertEqual(view.anim_phase, 2)
+        self.assertAlmostEqual(view.presence_progress, 0.6)
         ui = board_ui.BoardUI()
         self.assertIsNone(ui._load_item_image(view.matched_item_image_path))
 
@@ -1068,6 +1073,8 @@ class TestStaticRedLines(unittest.TestCase):
                 if self.EMOJI_RE.search(line):
                     hits.append(f"{path.relative_to(PROJECT_ROOT)}:{idx}")
         self.assertFalse(self.EMOJI_RE.search(web_server.ADMIN_HTML), "ADMIN_HTML 包含 Emoji")
+        self.assertIn("liveMatchBox", web_server.ADMIN_HTML)
+        self.assertIsNone(re.search(r'(?:src|href)=["\']https?://', web_server.ADMIN_HTML), "ADMIN_HTML 不应引用外部 CDN")
         self.assertEqual(hits, [], f"发现 Emoji 字符: {hits}")
 
     def test_zero_forbidden_third_party_imports(self) -> None:

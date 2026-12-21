@@ -444,6 +444,7 @@ class DeskGreeterApp:
         getter = getattr(self.web_context, "get_last_matched_item", None)
         if callable(getter):
             matched = getter(max_age_sec=20.0)
+        now_mono = time.monotonic()
         return BoardViewState(
             shop_name=settings.get("shop_name") or "Aqara智能家居门店",
             status_badge=settings.get("shop_status") or settings.get("status_label") or "AI 接待员在线",
@@ -459,6 +460,8 @@ class DeskGreeterApp:
             matched_item_price=str(matched.get("price", "")) if isinstance(matched, dict) else "",
             matched_item_image_path=str(matched.get("image_path", "")) if isinstance(matched, dict) else "",
             matched_item_status=str(matched.get("stock_status", "")) if isinstance(matched, dict) else "",
+            anim_phase=int(now_mono * 2) % 4,
+            presence_progress=self.guard.detector.progress(now_mono),
         )
 
     def _register_signals(self) -> None:
@@ -587,8 +590,9 @@ class DeskGreeterApp:
                             continue
                     was_pressed = bool(pressed)
 
-                # 定时刷新待机迎宾屏（约 1 Hz）
-                if now - last_ui_refresh >= 1.0:
+                # 定时刷新待机迎宾屏（检测走近停留时提频至 4Hz，无人时回落 1Hz 省电）
+                ui_interval = 0.25 if self.guard.detector.is_tracking else 1.0
+                if now - last_ui_refresh >= ui_interval:
                     self._ui.show(self._disp, self._build_view_state(settings))
                     last_ui_refresh = now
 

@@ -85,6 +85,8 @@ class BoardViewState:
     matched_item_price: str = ""
     matched_item_image_path: str = ""
     matched_item_status: str = ""
+    anim_phase: int = 0
+    presence_progress: float = 0.0
 
 
 def status_message_for_mode(mode: str, default_badge: str = "AI 接待员在线") -> Tuple[str, str]:
@@ -252,6 +254,30 @@ class BoardUI:
                 pass
         canvas.draw_rect(x1, y1, max(1, x2 - x1), max(1, thickness), color=color, thickness=-1)
 
+    def _draw_corner_accents(
+        self,
+        canvas: Any,
+        x: int,
+        y: int,
+        w: int,
+        h: int,
+        color: Any,
+        length: int = 8,
+    ) -> None:
+        """在卡片四角绘制极细 L 型暖金角标，提升精品展厅工业设计质感。"""
+        # 左上
+        canvas.draw_rect(x, y, length, 1, color=color, thickness=-1)
+        canvas.draw_rect(x, y, 1, length, color=color, thickness=-1)
+        # 右上
+        canvas.draw_rect(x + w - length, y, length, 1, color=color, thickness=-1)
+        canvas.draw_rect(x + w - 1, y, 1, length, color=color, thickness=-1)
+        # 左下
+        canvas.draw_rect(x, y + h - 1, length, 1, color=color, thickness=-1)
+        canvas.draw_rect(x, y + h - length, 1, length, color=color, thickness=-1)
+        # 右下
+        canvas.draw_rect(x + w - length, y + h - 1, length, 1, color=color, thickness=-1)
+        canvas.draw_rect(x + w - 1, y + h - length, 1, length, color=color, thickness=-1)
+
     def _draw_ai_halo(
         self,
         canvas: Any,
@@ -262,14 +288,23 @@ class BoardUI:
         bar_main: Any,
         bar_bright: Any,
         fill_bg: Any,
+        phase: int = 0,
+        tracking: bool = False,
     ) -> None:
-        """绘制 AI 接待员声波光环（双同心圆环 + 5 根竖向声波柱）。"""
-        self._draw_circle_safe(canvas, cx, cy, 42, color=outer_color, thickness=1)
+        """绘制 AI 接待员声波光环（双同心圆环 + 5 根呼吸微律动声波柱）。"""
+        ring_color = inner_color if tracking else outer_color
+        self._draw_circle_safe(canvas, cx, cy, 42, color=ring_color, thickness=1)
         self._draw_circle_safe(canvas, cx, cy, 31, color=fill_bg, thickness=-1)
         self._draw_circle_safe(canvas, cx, cy, 31, color=inner_color, thickness=2)
 
-        # 5 根居中声波柱（高度对称起伏）
-        heights = (12, 22, 30, 20, 12)
+        # 4 组柔和声波柱高度序列，随 phase % 4 呼吸律动
+        wave_frames = (
+            (10, 20, 30, 18, 12),
+            (14, 26, 22, 24, 14),
+            (12, 18, 28, 20, 10),
+            (16, 22, 20, 26, 12),
+        )
+        heights = wave_frames[int(phase) % 4]
         bar_w = 3
         gap = 5
         total_w = len(heights) * bar_w + (len(heights) - 1) * gap
@@ -351,11 +386,20 @@ class BoardUI:
         if 48 + est_w + 18 <= 390:
             canvas.draw_string(int(48 + est_w + 16), 20, "AI CONCIERGE", color=subtle, scale=0.65)
 
-        # 右侧细边框状态胶囊
+        # 右侧细边框状态胶囊（文字按字符宽度近似居中）
         px, py, pw, ph = 526, 14, 86, 28
         canvas.draw_rect(px, py, pw, ph, color=accent, thickness=1)
-        canvas.draw_string(px + 18, py + 5, pill_label[:6], color=accent_soft, scale=0.72)
+        pill_text = pill_label[:6]
+        pill_w = sum(17 if ord(ch) > 127 else 9 for ch in pill_text) * 0.72
+        pill_tx = int(px + max(6, (pw - pill_w) / 2))
+        canvas.draw_string(pill_tx, py + 5, pill_text, color=accent_soft, scale=0.72)
         self._draw_line_safe(canvas, 0, 56, self.width, 56, color=line_dim, thickness=1)
+
+        # 近距感知状态（0.0 < presence_progress < 1.0）
+        progress = max(0.0, min(1.0, float(view.presence_progress or 0.0)))
+        is_tracking = upper_mode == "STANDBY" and 0.0 < progress < 1.0
+        if is_tracking:
+            role_tag = "检测到您走近..."
 
         # 3. 左侧主舞台 (x=28..370)
         # AI 声波光环
@@ -368,10 +412,12 @@ class BoardUI:
             bar_main=accent,
             bar_bright=accent_soft,
             fill_bg=card_bg,
+            phase=view.anim_phase,
+            tracking=is_tracking,
         )
 
         # 状态角色词与主问候标题
-        canvas.draw_string(130, 102, role_tag[:10], color=accent, scale=0.72)
+        canvas.draw_string(130, 102, role_tag[:12], color=accent, scale=0.72)
         canvas.draw_string(130, 130, hero_title[:12], color=ivory, scale=1.08)
 
         # 细强调短线 + 副文案
@@ -389,19 +435,26 @@ class BoardUI:
             canvas.draw_rect(bx1, by1, bx2 - bx1, by2 - by1, color=gold, thickness=-1)
             canvas.draw_string(bx1 + 26, by1 + 19, "开始语音咨询", color=dark_text, scale=0.98)
             canvas.draw_string(bx2 - 80, by1 + 22, "轻触 >", color=dark_text, scale=0.78)
+            if is_tracking:
+                # 底部内缘暖亮金近距感知进度条（高 4px）
+                bar_full = bx2 - bx1
+                bar_w = max(8, int(bar_full * progress))
+                canvas.draw_rect(bx1, by2 - 4, bar_full, 4, color=dark_text, thickness=-1)
+                canvas.draw_rect(bx1, by2 - 4, bar_w, 4, color=ivory, thickness=-1)
         else:
             canvas.draw_rect(bx1, by1, bx2 - bx1, by2 - by1, color=btn_dim_bg, thickness=-1)
             canvas.draw_rect(bx1, by1, bx2 - bx1, by2 - by1, color=border_card, thickness=1)
             busy_label = "请稍候..." if upper_mode != "ERROR_RECOVER" else "扫码联系店长"
             canvas.draw_string(bx1 + 26, by1 + 19, busy_label, color=muted, scale=0.95)
 
-        # 4. 右侧服务卡 (x=392..612, y=72..410, 1px 描边)
+        # 4. 右侧服务卡 (x=392..612, y=72..410, 1px 描边 + 四角 L 型暖金角标)
         cx1, cy1, cw, ch = 392, 72, 220, 338
         canvas.draw_rect(cx1, cy1, cw, ch, color=card_bg, thickness=-1)
         canvas.draw_rect(cx1, cy1, cw, ch, color=border_card, thickness=1)
+        self._draw_corner_accents(canvas, cx1, cy1, cw, ch, color=gold, length=8)
 
         if view.matched_item_name:
-            # 商品核对卡：命中问价时展示入库照片、商品名、暖金价格与库存状态
+            # 商品核对卡：命中问价时展示入库照片、换行商品名、暖金价格与库存状态
             canvas.draw_string(cx1 + 60, cy1 + 14, "商品核对", color=gold, scale=0.86)
             frame_x, frame_y, frame_s = cx1 + 14, cy1 + 48, 192
             item_img = self._load_item_image(view.matched_item_image_path, size=176)
@@ -413,12 +466,17 @@ class BoardUI:
                 canvas.draw_rect(frame_x, frame_y, frame_s, frame_s, color=bg, thickness=-1)
                 canvas.draw_rect(frame_x, frame_y, frame_s, frame_s, color=border_card, thickness=1)
                 canvas.draw_string(frame_x + 36, frame_y + 82, "暂无入库照片", color=subtle, scale=0.76)
-            self._draw_line_safe(canvas, cx1 + 16, cy1 + 256, cx1 + cw - 16, cy1 + 256, color=line_dim, thickness=1)
-            canvas.draw_string(cx1 + 18, cy1 + 268, view.matched_item_name[:12], color=ivory, scale=0.82)
+            self._draw_line_safe(canvas, cx1 + 16, cy1 + 248, cx1 + cw - 16, cy1 + 248, color=line_dim, thickness=1)
+            name_lines = wrap_text(view.matched_item_name, max_chars=11, max_lines=2)
+            name_y = cy1 + 256
+            for nline in name_lines:
+                canvas.draw_string(cx1 + 18, name_y, nline, color=ivory, scale=0.74)
+                name_y += 22
+            price_y = cy1 + 302
             price_text = view.matched_item_price[:10] if view.matched_item_price else "请咨询店长"
-            canvas.draw_string(cx1 + 18, cy1 + 298, price_text, color=gold_bright, scale=0.88)
+            canvas.draw_string(cx1 + 18, price_y, price_text, color=gold_bright, scale=0.84)
             if view.matched_item_status:
-                canvas.draw_string(cx1 + 132, cy1 + 302, view.matched_item_status[:6], color=muted, scale=0.68)
+                canvas.draw_string(cx1 + 136, price_y + 3, view.matched_item_status[:6], color=muted, scale=0.66)
         else:
             qr_img = self._load_qr_image(view.qr_path, size=176)
             if qr_img is not None:

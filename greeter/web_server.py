@@ -66,19 +66,26 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 <title>DeskGreeter 门店接待管理台</title>
 <style>
   :root {
-    --bg: #f4f6f9;
+    --bg: #f6f5f2;
     --card: #ffffff;
-    --text: #1c2430;
-    --muted: #64748b;
-    --line: #e2e8f0;
-    --primary: #1d4ed8;
-    --primary-hover: #1e40af;
+    --obsidian: #0f1012;
+    --obsidian-card: #141518;
+    --gold: #d4af6e;
+    --gold-light: #ebd3a3;
+    --gold-deep: #9c7634;
+    --text: #1c1d21;
+    --muted: #6f7077;
+    --line: #e7e3da;
+    --primary: #141518;
+    --primary-hover: #24262b;
     --ok: #15803d;
-    --ok-bg: #dcfce7;
-    --warn: #b45309;
-    --warn-bg: #fef3c7;
-    --err: #b91c1c;
-    --err-bg: #fee2e2;
+    --ok-bg: #e7f6ec;
+    --warn: #a16207;
+    --warn-bg: #fcf3db;
+    --err: #b42318;
+    --err-bg: #fdeceb;
+    --radius: 14px;
+    --shadow: 0 4px 18px rgba(15, 16, 18, 0.045);
   }
   * { box-sizing: border-box; }
   body {
@@ -88,11 +95,12 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     background: var(--bg);
     color: var(--text);
     line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
   }
   header {
-    background: #0f172a;
-    color: #fff;
-    padding: 14px 16px;
+    background: var(--obsidian);
+    color: #f5f3ee;
+    padding: 13px 18px;
     position: sticky;
     top: 0;
     z-index: 20;
@@ -100,64 +108,218 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     justify-content: space-between;
     align-items: center;
     gap: 12px;
+    border-bottom: 1px solid rgba(212, 175, 110, 0.3);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+  }
+  .brand-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: linear-gradient(135deg, rgba(212,175,110,0.22), rgba(212,175,110,0.06));
+    border: 1px solid rgba(212, 175, 110, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--gold-light);
   }
   header h1 {
     margin: 0;
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 600;
+    letter-spacing: 0.2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .brand-sub {
+    font-size: 10px;
+    letter-spacing: 1.4px;
+    color: var(--gold);
+    text-transform: uppercase;
+    line-height: 1.1;
+  }
+  @keyframes pulseDot {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.86); }
   }
   .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: 12px;
-    padding: 3px 10px;
+    padding: 4px 11px;
     border-radius: 999px;
-    background: #1e293b;
-    color: #cbd5e1;
+    background: rgba(212, 175, 110, 0.12);
+    border: 1px solid rgba(212, 175, 110, 0.35);
+    color: var(--gold-light);
     white-space: nowrap;
   }
+  .status-pill::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--gold);
+    animation: pulseDot 2.2s ease-in-out infinite;
+  }
   .status-pill.active {
-    background: #166534;
-    color: #dcfce7;
+    background: rgba(78, 197, 162, 0.14);
+    border-color: rgba(78, 197, 162, 0.45);
+    color: #9be5ce;
+  }
+  .status-pill.active::before {
+    background: #4ec5a2;
   }
   .container {
     max-width: 960px;
     margin: 0 auto;
-    padding: 14px;
+    padding: 16px 14px 40px;
   }
   .tabs {
     display: flex;
-    gap: 8px;
+    gap: 6px;
     overflow-x: auto;
-    padding-bottom: 10px;
-    margin-bottom: 8px;
+    padding: 5px;
+    margin-bottom: 14px;
+    background: #ece9e1;
+    border: 1px solid var(--line);
+    border-radius: 999px;
   }
   .tab-btn {
-    border: 1px solid var(--line);
-    background: var(--card);
-    color: var(--text);
+    flex: 1;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #4f5057;
     padding: 8px 14px;
-    border-radius: 8px;
+    border-radius: 999px;
     font-size: 13px;
+    font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
+    transition: all 0.18s ease;
   }
   .tab-btn.active {
-    background: var(--primary);
-    color: #fff;
-    border-color: var(--primary);
+    background: var(--obsidian-card);
+    color: var(--gold-light);
+    box-shadow: 0 2px 10px rgba(15, 16, 18, 0.18);
   }
   .panel { display: none; }
   .panel.active { display: block; }
   .card {
     background: var(--card);
     border: 1px solid var(--line);
-    border-radius: 10px;
-    padding: 16px;
+    border-radius: var(--radius);
+    padding: 18px;
     margin-bottom: 14px;
+    box-shadow: var(--shadow);
   }
   .card h2 {
-    margin: 0 0 12px 0;
+    margin: 0 0 14px 0;
     font-size: 15px;
     font-weight: 600;
+    letter-spacing: 0.2px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .card h2::before {
+    content: "";
+    width: 3px;
+    height: 14px;
+    border-radius: 2px;
+    background: var(--gold);
+    display: inline-block;
+  }
+  .card-flagship {
+    background: var(--obsidian-card);
+    border: 1px solid rgba(212, 175, 110, 0.34);
+    color: #f5f3ee;
+    box-shadow: 0 12px 28px rgba(15, 16, 18, 0.16);
+  }
+  .card-flagship h2 {
+    color: var(--gold-light);
+  }
+  .card-flagship .field label {
+    color: #e6e3dc;
+  }
+  .card-flagship .hint {
+    color: #9da1ac;
+  }
+  .card-flagship input[type="file"],
+  .card-flagship textarea {
+    background: #1d1f24;
+    border: 1px solid #30333b;
+    color: #f5f3ee;
+  }
+  .drop-zone {
+    border: 1px dashed rgba(212, 175, 110, 0.55);
+    border-radius: 12px;
+    padding: 12px;
+    background: rgba(212, 175, 110, 0.05);
+  }
+  .drop-zone-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--gold-light);
+    margin-bottom: 8px;
+  }
+  .live-match-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 12px;
+    border-radius: 12px;
+    background: #faf9f6;
+    border: 1px solid var(--line);
+  }
+  .live-match-thumb {
+    width: 64px;
+    height: 64px;
+    border-radius: 10px;
+    background: #efede6;
+    border: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    flex-shrink: 0;
+    color: #9b9588;
+  }
+  .live-match-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .live-match-info { min-width: 0; flex: 1; }
+  .live-match-name {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .live-match-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 4px;
+  }
+  .live-match-price {
+    font-size: 20px;
+    font-weight: 700;
+    color: var(--gold-deep);
+  }
+  .live-match-empty {
+    font-size: 13px;
+    color: var(--muted);
+    padding: 6px 2px;
   }
   .stats-grid {
     display: grid;
@@ -166,12 +328,12 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   }
   .stat-box {
     border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 12px;
-    background: #f8fafc;
+    border-radius: 12px;
+    padding: 14px 12px;
+    background: #faf9f6;
   }
   .stat-label { font-size: 12px; color: var(--muted); }
-  .stat-val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+  .stat-val { font-size: 24px; font-weight: 700; margin-top: 4px; color: var(--obsidian); }
   .preset-row {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -180,22 +342,28 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   }
   .preset-btn {
     border: 1px solid var(--line);
-    background: #f8fafc;
+    background: #faf9f6;
     color: var(--text);
-    padding: 10px;
-    border-radius: 8px;
+    padding: 11px 12px;
+    border-radius: 10px;
     text-align: left;
     cursor: pointer;
     font-size: 13px;
+    transition: border-color 0.16s, background 0.16s;
   }
-  .preset-btn strong { display: block; margin-bottom: 2px; }
+  .preset-btn:hover {
+    border-color: var(--gold);
+    background: #fffdf8;
+  }
+  .preset-btn strong { display: block; margin-bottom: 2px; color: var(--obsidian); }
   .preset-btn span { font-size: 12px; color: var(--muted); }
   .field { margin-bottom: 12px; }
   .field label {
     display: block;
     font-size: 13px;
     font-weight: 500;
-    margin-bottom: 4px;
+    margin-bottom: 5px;
+    color: #34363d;
   }
   .field input[type="text"],
   .field input[type="url"],
@@ -204,21 +372,35 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   .field select,
   .field textarea {
     width: 100%;
-    padding: 9px 10px;
+    padding: 9px 11px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: 10px;
     font-size: 14px;
     font-family: inherit;
     background: #fff;
+    color: var(--text);
+  }
+  .field input:focus,
+  .field select:focus,
+  .field textarea:focus {
+    outline: none;
+    border-color: var(--gold);
+    box-shadow: 0 0 0 3px rgba(212, 175, 110, 0.16);
   }
   .field textarea { min-height: 76px; resize: vertical; }
+  input[type="range"] {
+    accent-color: #c59d54;
+  }
+  input[type="checkbox"] {
+    accent-color: #c59d54;
+  }
   .range-row {
     display: flex;
     align-items: center;
     gap: 10px;
   }
   .range-row input[type="range"] { flex: 1; }
-  .range-val { min-width: 58px; text-align: right; font-size: 13px; color: var(--muted); }
+  .range-val { min-width: 58px; text-align: right; font-size: 13px; color: var(--gold-deep); font-weight: 600; }
   .row-2 {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -231,25 +413,51 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    gap: 6px;
     padding: 9px 16px;
-    border-radius: 8px;
+    border-radius: 10px;
     border: 1px solid var(--line);
     background: #fff;
     color: var(--text);
     font-size: 13px;
+    font-weight: 500;
     cursor: pointer;
     text-decoration: none;
+    transition: all 0.15s ease;
   }
+  .btn:hover { border-color: #d1cbc0; background: #faf9f6; }
   .btn-primary {
-    background: var(--primary);
-    color: #fff;
-    border-color: var(--primary);
+    background: var(--obsidian-card);
+    color: var(--gold-light);
+    border-color: var(--obsidian-card);
   }
-  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-primary:hover {
+    background: #23252b;
+    border-color: #23252b;
+  }
+  .btn-gold {
+    background: linear-gradient(135deg, #dfbf82, #c59d54);
+    color: #0f1012;
+    border-color: #c59d54;
+    font-weight: 600;
+  }
+  .btn-gold:hover {
+    background: linear-gradient(135deg, #e8cca0, #d4af6e);
+    border-color: #d4af6e;
+  }
+  .btn-ghost-dark {
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--gold-light);
+    border: 1px solid rgba(212, 175, 110, 0.35);
+  }
+  .btn-ghost-dark:hover {
+    background: rgba(212, 175, 110, 0.16);
+    border-color: var(--gold);
+  }
   .btn-danger {
     color: var(--err);
-    border-color: #fecaca;
-    background: #fef2f2;
+    border-color: #f3c8c4;
+    background: #fef5f4;
   }
   .actions {
     display: flex;
@@ -259,22 +467,26 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   }
   .toast {
     position: fixed;
-    right: 16px;
-    bottom: 16px;
-    padding: 10px 14px;
-    border-radius: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 22px;
+    padding: 10px 18px;
+    border-radius: 999px;
     font-size: 13px;
-    background: #0f172a;
-    color: #fff;
+    background: var(--obsidian-card);
+    color: var(--gold-light);
+    border: 1px solid rgba(212, 175, 110, 0.4);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
     opacity: 0;
     pointer-events: none;
     transition: opacity 0.2s;
     z-index: 50;
     max-width: 90vw;
+    text-align: center;
   }
   .toast.show { opacity: 1; }
-  .toast.ok { background: var(--ok); }
-  .toast.err { background: var(--err); }
+  .toast.ok { border-color: rgba(78, 197, 162, 0.55); color: #bdf2e2; }
+  .toast.err { border-color: rgba(224, 108, 108, 0.6); color: #f8b4b4; }
   .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
   table {
     width: 100%;
@@ -283,34 +495,67 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   }
   th, td {
     border-bottom: 1px solid var(--line);
-    padding: 8px 6px;
+    padding: 10px 6px;
     text-align: left;
-    vertical-align: top;
+    vertical-align: middle;
   }
-  th { color: var(--muted); font-weight: 500; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
   .table-wrap { overflow-x: auto; }
+  .cat-thumb {
+    width: 48px;
+    height: 48px;
+    border-radius: 8px;
+    object-fit: cover;
+    border: 1px solid var(--line);
+    background: #f2efe9;
+    flex-shrink: 0;
+  }
+  .cat-thumb-empty {
+    width: 48px;
+    height: 48px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: #f2efe9;
+    color: #9e9788;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .price-gold {
+    color: var(--gold-deep);
+    font-weight: 700;
+    white-space: nowrap;
+  }
   .qr-preview {
     width: 168px;
     height: 168px;
-    border: 1px dashed #cbd5e1;
-    border-radius: 8px;
+    border: 1px dashed #d3cbb9;
+    border-radius: 10px;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #f8fafc;
+    background: #faf9f6;
     overflow: hidden;
     color: var(--muted);
     font-size: 12px;
     margin-top: 8px;
   }
+  .card-flagship .qr-preview {
+    background: #1d1f24;
+    border-color: rgba(212, 175, 110, 0.4);
+    color: #9da1ac;
+  }
   .qr-preview img { width: 100%; height: 100%; object-fit: contain; }
   .tag {
     display: inline-block;
-    padding: 2px 6px;
-    border-radius: 4px;
+    padding: 3px 8px;
+    border-radius: 999px;
     font-size: 11px;
-    background: #e2e8f0;
-    color: #334155;
+    font-weight: 500;
+    background: #ece9e1;
+    color: #4f5057;
+    white-space: nowrap;
   }
   .tag.ok { background: var(--ok-bg); color: var(--ok); }
   .tag.warn { background: var(--warn-bg); color: var(--warn); }
@@ -319,7 +564,17 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1 id="headerTitle">DeskGreeter 门店接待管理台</h1>
+  <div class="brand-wrap">
+    <div class="brand-mark" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/>
+      </svg>
+    </div>
+    <div style="min-width:0;">
+      <h1 id="headerTitle">DeskGreeter 门店接待管理台</h1>
+      <div class="brand-sub">AI CONCIERGE CONSOLE</div>
+    </div>
+  </div>
   <span id="runtimeStatus" class="status-pill">待机中</span>
 </header>
 
@@ -358,6 +613,13 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         <a class="btn btn-primary" href="/api/leads/export.csv" download="leads.csv">导出留资 CSV</a>
       </div>
       <div class="hint" id="syncHint">配置状态：已同步</div>
+    </div>
+
+    <div class="card">
+      <h2>前台实时问价核对</h2>
+      <div id="liveMatchBox">
+        <div class="live-match-empty">前台待机中，客人举物问价时将在此实时呈现核对商品</div>
+      </div>
     </div>
 
     <div class="card">
@@ -464,20 +726,35 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   <!-- 商品与 OCR -->
   <section id="tab-catalog" class="panel">
     <!-- 拍照说价 · 一键入库 -->
-    <div class="card">
+    <div class="card card-flagship">
       <h2>拍照说价 · 一键入库</h2>
       <div class="row-2">
         <div class="field">
-          <label for="quickAddFile">对着商品拍照或选择图片</label>
-          <input id="quickAddFile" type="file" accept="image/*" capture="environment">
-          <div id="quickAddPreview" class="qr-preview" style="width:120px;height:120px;margin-top:8px;">暂无商品图片</div>
+          <div class="drop-zone">
+            <div class="drop-zone-head">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                <circle cx="12" cy="13" r="4"/>
+              </svg>
+              <span>对着商品拍照或选择图片</span>
+            </div>
+            <label for="quickAddFile" style="display:none;">对着商品拍照或选择图片</label>
+            <input id="quickAddFile" type="file" accept="image/*" capture="environment">
+            <div id="quickAddPreview" class="qr-preview" style="width:120px;height:120px;margin-top:8px;">暂无商品图片</div>
+          </div>
         </div>
         <div>
           <div class="field">
             <label for="quickAddNote">口语备注（价格 / 库存 / 卖点）</label>
             <textarea id="quickAddNote" placeholder="例如：这个卖10元，只剩几个"></textarea>
             <div class="actions" style="margin-top:6px;">
-              <button type="button" class="btn" id="btnVoiceNote">语音输入</button>
+              <button type="button" class="btn btn-ghost-dark" id="btnVoiceNote">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+                  <path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/>
+                </svg>
+                <span>语音输入</span>
+              </button>
             </div>
             <div class="hint" id="voiceHint">点击语音输入说出价格与备注，不支持的浏览器可直接使用输入法语音。</div>
           </div>
@@ -490,7 +767,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
       <div class="actions">
-        <button type="button" class="btn btn-primary" id="btnQuickAdd">识别并入库</button>
+        <button type="button" class="btn btn-gold" id="btnQuickAdd">识别并直接入库</button>
       </div>
       <div class="hint" id="quickAddHint">拍照后会由视觉模型自动提取外观关键词（颜色/形状/材质/包装），便于后续举物问价命中。</div>
     </div>
@@ -858,17 +1135,21 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     tb.innerHTML = filtered.map(function(it) {
       var stLabel = normalizeStockLabel(it.stock_status);
       var cls = stLabel === '售罄' ? 'err' : (stLabel === '紧张' ? 'warn' : 'ok');
+      var placeholderSvg = '<span class="cat-thumb-empty" aria-hidden="true">' +
+        '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' +
+        '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/>' +
+        '<path d="M21 15l-5-5L5 21"/></svg></span>';
       var thumb = it.image_url
-        ? '<img src="' + escapeHtml(it.image_url) + '" alt="" style="width:40px;height:40px;object-fit:cover;border-radius:6px;border:1px solid var(--line);flex-shrink:0;">'
-        : '';
+        ? '<img class="cat-thumb" src="' + escapeHtml(it.image_url) + '" alt="">'
+        : placeholderSvg;
       return '<tr>' +
-        '<td><div style="display:flex;align-items:center;gap:8px;">' + thumb +
+        '<td><div style="display:flex;align-items:center;gap:10px;">' + thumb +
         '<div><strong>' + escapeHtml(it.name) + '</strong><div class="hint">' + escapeHtml(it.aliases || '') + '</div></div></div></td>' +
         '<td>' + escapeHtml(it.category || '通用') + '</td>' +
-        '<td>' + escapeHtml(it.price || '待确认') + '</td>' +
+        '<td><span class="price-gold">' + escapeHtml(it.price || '待确认') + '</span></td>' +
         '<td><span class="tag ' + cls + '">' + escapeHtml(stLabel) + '</span></td>' +
         '<td><button class="btn" data-edit="' + escapeHtml(it.id) + '">编辑</button> ' +
-        '<button class="btn btn-danger" data-del="' + escapeHtml(it.id) + '">删除</button></td>' +
+        '<button class="btn btn-danger" data-del="' + escapeHtml(it.id) + '" data-name="' + escapeHtml(it.name || '') + '">删除</button></td>' +
         '</tr>';
     }).join('');
 
@@ -892,7 +1173,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     for (var j = 0; j < dels.length; j++) {
       dels[j].addEventListener('click', function() {
         var id = this.getAttribute('data-del');
-        if (!confirm('确认删除该商品？')) return;
+        var name = this.getAttribute('data-name') || '该商品';
+        if (!window.confirm('确认删除商品「' + name + '」吗？')) return;
         apiJson('/api/catalog?id=' + encodeURIComponent(id), { method: 'DELETE' })
           .then(function() { showToast('已删除商品', 'ok'); loadState(); })
           .catch(function(e) { showToast(e.message, 'err'); });
@@ -945,6 +1227,28 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       qrBox.innerHTML = '<img src="/api/qrcode.png?t=' + Date.now() + '" alt="老板微信二维码">';
     } else {
       qrBox.textContent = '尚未上传二维码';
+    }
+
+    var liveBox = $('liveMatchBox');
+    if (liveBox) {
+      var lm = data.last_matched_item;
+      if (lm && lm.name) {
+        var lmStatus = normalizeStockLabel(lm.stock_status);
+        var lmCls = lmStatus === '售罄' ? 'err' : (lmStatus === '紧张' ? 'warn' : 'ok');
+        var lmThumb = lm.image_url
+          ? '<img src="' + escapeHtml(lm.image_url) + '" alt="">'
+          : '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>';
+        liveBox.innerHTML = '<div class="live-match-card">' +
+          '<div class="live-match-thumb">' + lmThumb + '</div>' +
+          '<div class="live-match-info">' +
+          '<div class="live-match-name">' + escapeHtml(lm.name) + '</div>' +
+          '<div class="live-match-meta">' +
+          '<span class="live-match-price">' + escapeHtml(lm.price || '待确认') + '</span>' +
+          '<span class="tag ' + lmCls + '">' + escapeHtml(lmStatus) + '</span>' +
+          '</div></div></div>';
+      } else {
+        liveBox.innerHTML = '<div class="live-match-empty">前台待机中，客人举物问价时将在此实时呈现核对商品</div>';
+      }
     }
   }
 
