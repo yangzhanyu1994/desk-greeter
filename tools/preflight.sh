@@ -168,14 +168,17 @@ else
   warn "系统无 free 命令"
 fi
 
-if [[ -r /proc/media-mem ]]; then
+if [[ -r /proc/ax_proc/mem_cmm_info ]]; then
+  printf 'CMM (/proc/ax_proc/mem_cmm_info 前 12 行):\n'
+  head -n 12 /proc/ax_proc/mem_cmm_info | sed 's/^/  /'
+elif [[ -r /proc/media-mem ]]; then
   printf 'CMM (/proc/media-mem 前 8 行):\n'
   head -n 8 /proc/media-mem | sed 's/^/  /'
 elif [[ -r /proc/cmm ]]; then
   printf 'CMM (/proc/cmm 前 8 行):\n'
   head -n 8 /proc/cmm | sed 's/^/  /'
 else
-  printf 'CMM: 未检测到 /proc/media-mem 或 /proc/cmm\n'
+  printf 'CMM: 未检测到 /proc/ax_proc/mem_cmm_info、/proc/media-mem 或 /proc/cmm\n'
 fi
 
 TEMP_FOUND=0

@@ -73,29 +73,40 @@ for required in "main.py" "app.yaml" "greeter"; do
 done
 
 # 检查本地部署依赖命令
-for cmd in ssh scp; do
+for cmd in ssh tar; do
   if ! command -v "${cmd}" >/dev/null 2>&1; then
     echo "错误: 本地缺少命令 ${cmd}" >&2
     exit 1
   fi
 done
 
+# 组装待打包文件清单（相对于 SCRIPT_DIR，避免绝对路径或 CWD 不一致）
+PACK_ITEMS=("main.py" "app.yaml")
+if [[ -f "${SCRIPT_DIR}/icon.png" ]]; then
+  PACK_ITEMS+=("icon.png")
+fi
+while IFS= read -r pyfile; do
+  PACK_ITEMS+=("greeter/$(basename "${pyfile}")")
+done < <(find "${SCRIPT_DIR}/greeter" -maxdepth 1 -name '*.py' | sort)
+if [[ -f "${SCRIPT_DIR}/tools/preflight.sh" ]]; then
+  PACK_ITEMS+=("tools/preflight.sh")
+fi
+
 echo "部署目标: ${TARGET_HOST}:${APP_DIR}"
 
-ssh "${TARGET_HOST}" "mkdir -p '${APP_DIR}' '${APP_DIR}/data' '${APP_DIR}/greeter'"
-
-scp "${SCRIPT_DIR}/main.py" "${SCRIPT_DIR}/app.yaml" "${TARGET_HOST}:${APP_DIR}/"
-if [[ -f "${SCRIPT_DIR}/icon.png" ]]; then
-  scp "${SCRIPT_DIR}/icon.png" "${TARGET_HOST}:${APP_DIR}/"
-fi
-scp "${SCRIPT_DIR}/greeter/"*.py "${TARGET_HOST}:${APP_DIR}/greeter/"
-if [[ -f "${SCRIPT_DIR}/tools/preflight.sh" ]]; then
-  ssh "${TARGET_HOST}" "mkdir -p '${APP_DIR}/tools'"
-  scp "${SCRIPT_DIR}/tools/preflight.sh" "${TARGET_HOST}:${APP_DIR}/tools/"
-fi
-
-# 落盘并刷新 MaixPy 桌面应用列表
-ssh "${TARGET_HOST}" "sync && python3 /maixapp/apps/gen_app_info.py"
+# 单次 SSH 连接打包上传、停止旧进程、解压、落盘并刷新桌面（仅需输一次密码）
+COPYFILE_DISABLE=1 tar -C "${SCRIPT_DIR}" -czf - "${PACK_ITEMS[@]}" | ssh "${TARGET_HOST}" "
+  set -e
+  if command -v pkill >/dev/null 2>&1; then
+    pkill -TERM -f '${APP_DIR}/main.py' 2>/dev/null || true
+    sleep 0.5
+  fi
+  mkdir -p '${APP_DIR}' '${APP_DIR}/data' '${APP_DIR}/greeter' '${APP_DIR}/tools'
+  tar -xzf - -C '${APP_DIR}'
+  chmod +x '${APP_DIR}/tools/preflight.sh' 2>/dev/null || true
+  sync
+  python3 /maixapp/apps/gen_app_info.py
+"
 
 echo "部署完成。请在设备桌面启动 DeskGreeter AI 接待员，或通过 SSH 执行:"
 echo "  cd '${APP_DIR}' && python3 main.py"

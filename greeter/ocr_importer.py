@@ -152,10 +152,15 @@ def validate_image_base64(image_base64: str, max_bytes: int = MAX_IMAGE_BYTES) -
 
 
 def _strip_code_fences_and_preamble(raw_text: str) -> str:
-    """剥离 Markdown 代码围栏与前后导语，提取最可能的 JSON 片段。"""
+    """剥离思维链块、Markdown 代码围栏与前后导语，提取最可能的 JSON 片段。"""
     text = (raw_text or "").strip()
     if not text:
         raise ValueError("OCR 返回内容为空")
+
+    # 0. 先剥离 <think>...</think> 推理思维链，避免内部括号干扰 JSON 提取
+    text = re.sub(r"<think>[\s\S]*?</think>", "", text, flags=re.IGNORECASE).strip()
+    if not text:
+        raise ValueError("OCR 返回内容仅包含思维链，缺少 JSON 结果")
 
     # 1. 优先提取 ```json ... ``` 或 ``` ... ``` 代码块内容
     fence_match = re.search(r"```(?:json|JSON)?\s*([\s\S]*?)```", text)

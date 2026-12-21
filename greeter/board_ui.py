@@ -17,7 +17,12 @@ from typing import Any, List, Optional, Tuple
 
 SCREEN_WIDTH = 640
 SCREEN_HEIGHT = 480
-DEFAULT_FONT_PATH = "/maixapp/assets/SourceHanSansCN-Regular.otf"
+DEFAULT_FONT_PATH = "/maixapp/share/font/SourceHanSansCN-Regular.otf"
+FALLBACK_FONT_PATHS = (
+    "/maixapp/share/font/SourceHanSansCN-Regular.otf",
+    "/maixapp/assets/SourceHanSansCN-Regular.otf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+)
 DEFAULT_QR_PATH = "data/owner_qr.png"
 
 # 触控热区定义：(x1, y1, x2, y2)
@@ -136,13 +141,24 @@ class BoardUI:
             return
 
         self._maix_image = image
-        if Path(self.font_path).is_file():
-            try:
-                image.load_font("desk_cn", self.font_path, size=24)
-                image.set_default_font("desk_cn")
-                self._font_loaded = True
-            except Exception:
-                self._font_loaded = False
+        candidates: List[str] = []
+        if self.font_path:
+            candidates.append(self.font_path)
+        for fp in FALLBACK_FONT_PATHS:
+            if fp not in candidates:
+                candidates.append(fp)
+
+        for candidate in candidates:
+            if Path(candidate).is_file():
+                try:
+                    image.load_font("desk_cn", candidate, size=24)
+                    image.set_default_font("desk_cn")
+                    self._font_loaded = True
+                    return
+                except Exception:
+                    continue
+        self._font_loaded = False
+        print(f"[BoardUI] 警告: 未找到可用中文字体，已探测路径: {candidates}", flush=True)
 
     def _load_qr_image(self, qr_path: str, size: int = 176) -> Any:
         if self._maix_image is None or not qr_path:
@@ -329,8 +345,11 @@ class BoardUI:
 
         # 2. 极简顶部眉标栏 (y=0..56)
         self._draw_circle_safe(canvas, 34, 28, 4, color=accent, thickness=-1)
-        canvas.draw_string(48, 16, (view.shop_name or "Aqara智能家居门店")[:14], color=ivory, scale=0.95)
-        canvas.draw_string(230, 20, "AI CONCIERGE", color=subtle, scale=0.65)
+        display_shop = (view.shop_name or "Aqara智能家居门店")[:14]
+        canvas.draw_string(48, 16, display_shop, color=ivory, scale=0.95)
+        est_w = sum(22 if ord(ch) > 127 else 12 for ch in display_shop) * 0.95
+        if 48 + est_w + 18 <= 390:
+            canvas.draw_string(int(48 + est_w + 16), 20, "AI CONCIERGE", color=subtle, scale=0.65)
 
         # 右侧细边框状态胶囊
         px, py, pw, ph = 526, 14, 86, 28

@@ -36,8 +36,9 @@ DEFAULT_PORT = 8088
 MAX_JSON_BODY_BYTES = 2 * 1024 * 1024       # 普通 JSON 请求上限 2 MB
 MAX_UPLOAD_BODY_BYTES = 12 * 1024 * 1024    # 图片上传 JSON 上限 12 MB
 MAX_QR_BYTES = 2 * 1024 * 1024              # 二维码 PNG 原始文件上限 2 MB
-MAX_CATALOG_IMAGE_BYTES = 4 * 1024 * 1024   # 商品入库照片原始文件上限 4 MB
+MAX_CATALOG_IMAGE_BYTES = ocr_importer.MAX_IMAGE_BYTES  # 与 OCR 识别上限对齐（8 MB）
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 
 _IMAGE_EXT_BY_MIME = {
     "image/png": "png",
@@ -833,6 +834,15 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     showToast('已填充预设：' + (p.label || p.name || pid) + '，点击保存生效');
   }
 
+  function normalizeStockLabel(status) {
+    var s = String(status || '').trim();
+    if (!s || s === 'in_stock' || s === 'available' || s === '有货' || s === '在售') return '在售';
+    if (s === 'low_stock' || s === 'low' || s === 'limited' || s === '少量' || s === '紧张') return '紧张';
+    if (s === 'out_of_stock' || s === 'sold_out' || s === '缺货' || s === '售罄') return '售罄';
+    if (s === 'pending' || s === '待确认') return '待确认';
+    return s;
+  }
+
   function renderCatalog(items, filterText) {
     var q = (filterText || '').trim().toLowerCase();
     var filtered = (items || []).filter(function(it) {
@@ -846,7 +856,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       return;
     }
     tb.innerHTML = filtered.map(function(it) {
-      var cls = it.stock_status === '售罄' ? 'err' : (it.stock_status === '紧张' ? 'warn' : 'ok');
+      var stLabel = normalizeStockLabel(it.stock_status);
+      var cls = stLabel === '售罄' ? 'err' : (stLabel === '紧张' ? 'warn' : 'ok');
       var thumb = it.image_url
         ? '<img src="' + escapeHtml(it.image_url) + '" alt="" style="width:40px;height:40px;object-fit:cover;border-radius:6px;border:1px solid var(--line);flex-shrink:0;">'
         : '';
@@ -855,7 +866,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         '<div><strong>' + escapeHtml(it.name) + '</strong><div class="hint">' + escapeHtml(it.aliases || '') + '</div></div></div></td>' +
         '<td>' + escapeHtml(it.category || '通用') + '</td>' +
         '<td>' + escapeHtml(it.price || '待确认') + '</td>' +
-        '<td><span class="tag ' + cls + '">' + escapeHtml(it.stock_status || '在售') + '</span></td>' +
+        '<td><span class="tag ' + cls + '">' + escapeHtml(stLabel) + '</span></td>' +
         '<td><button class="btn" data-edit="' + escapeHtml(it.id) + '">编辑</button> ' +
         '<button class="btn btn-danger" data-del="' + escapeHtml(it.id) + '">删除</button></td>' +
         '</tr>';
@@ -872,7 +883,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         $('itemAliases').value = found.aliases || '';
         $('itemCategory').value = found.category || '';
         $('itemPrice').value = found.price || '';
-        $('itemStock').value = found.stock_status || '在售';
+        $('itemStock').value = normalizeStockLabel(found.stock_status);
         $('itemHighlights').value = found.highlights || '';
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
@@ -1026,6 +1037,37 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     });
   }
 
+  function compressImageToDataUrl(file, maxEdge, quality) {
+    maxEdge = maxEdge || 1024;
+    quality = quality || 0.82;
+    return fileToDataUrl(file).then(function(dataUrl) {
+      return new Promise(function(resolve) {
+        var img = new Image();
+        img.onload = function() {
+          try {
+            var w = img.naturalWidth || img.width;
+            var h = img.naturalHeight || img.height;
+            if (!w || !h) { resolve(dataUrl); return; }
+            var scale = Math.min(1, maxEdge / Math.max(w, h));
+            var tw = Math.max(1, Math.round(w * scale));
+            var th = Math.max(1, Math.round(h * scale));
+            var canvas = document.createElement('canvas');
+            canvas.width = tw;
+            canvas.height = th;
+            var ctx = canvas.getContext('2d');
+            if (!ctx) { resolve(dataUrl); return; }
+            ctx.drawImage(img, 0, 0, tw, th);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          } catch (e) {
+            resolve(dataUrl);
+          }
+        };
+        img.onerror = function() { resolve(dataUrl); };
+        img.src = dataUrl;
+      });
+    });
+  }
+
   function init() {
     bindTabs();
     bindSliders();
@@ -1157,7 +1199,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         var autoSave = $('quickAddAutoSave').checked;
         quickAddBtn.disabled = true;
         $('quickAddHint').textContent = '正在识别商品外观并结合口语备注...';
-        fileToDataUrl(f).then(function(dataUrl) {
+        compressImageToDataUrl(f, 1024, 0.82).then(function(dataUrl) {
           return apiJson('/api/catalog/quick_add', {
             method: 'POST',
             body: JSON.stringify({
@@ -1202,7 +1244,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       var f = $('ocrFileInput').files[0];
       if (!f) { showToast('请先选择价目表图片', 'err'); return; }
       $('ocrHint').textContent = '正在识别图片，请稍候...';
-      fileToDataUrl(f).then(function(dataUrl) {
+      compressImageToDataUrl(f, 1024, 0.82).then(function(dataUrl) {
         return apiJson('/api/catalog/ocr_import', {
           method: 'POST',
           body: JSON.stringify({ image_base64: dataUrl, model: $('ocrModel').value, save: false })
@@ -1297,7 +1339,7 @@ def _detect_image_mime_and_ext(data: bytes) -> Optional[Tuple[str, str]]:
 
 
 def _extract_catalog_image_bytes(image_base64: str) -> Tuple[bytes, str]:
-    """校验并解码商品入库照片（支持 PNG/JPEG/WEBP/GIF，上限 4 MB）。"""
+    """校验并解码商品入库照片（支持 PNG/JPEG/WEBP/GIF，上限 8 MB）。"""
     _, compact_b64 = ocr_importer.validate_image_base64(
         image_base64,
         max_bytes=MAX_CATALOG_IMAGE_BYTES,
@@ -1318,6 +1360,24 @@ def _is_path_within_dir(target: Path, base_dir: Path) -> bool:
         return True
     except (OSError, ValueError):
         return False
+
+
+def _validate_server_base_url(url: Optional[str]) -> Optional[str]:
+    """校验服务端配置的 OCR base_url，仅允许 http/https 协议。"""
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        return None
+    if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+        raise ValueError("OCR 服务地址 ocr_base_url 必须以 http:// 或 https:// 开头")
+    return cleaned
+
+
+def _is_loopback_client(client_address: Any) -> bool:
+    """判断请求来源是否为本机回环地址。"""
+    if not client_address:
+        return False
+    host = str(client_address[0] or "").strip().lower()
+    return host in _LOOPBACK_HOSTS
 
 
 def _atomic_write_bytes(target_path: Path, data: bytes) -> None:
@@ -1347,6 +1407,7 @@ class WebAppContext:
         data_dir: Optional[Path] = None,
         ocr_api_key: Optional[str] = None,
         ocr_base_url: Optional[str] = None,
+        allow_remote_tools: bool = False,
     ) -> None:
         self.storage = storage
         self.notifier = notifier
@@ -1356,6 +1417,7 @@ class WebAppContext:
         self.is_active_fn = is_active_fn or (lambda: False)
         self.pending_sync_fn = pending_sync_fn or (lambda: False)
         self.get_session_id_fn = get_session_id_fn or (lambda: None)
+        self.allow_remote_tools = bool(allow_remote_tools)
         self.data_dir = Path(data_dir) if data_dir else Path("data")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.qr_path = self.data_dir / "owner_qr.png"
@@ -1543,20 +1605,43 @@ class WebAppContext:
             "ocr_base_url",
             "ocr_model",
         }
+        int_ranges = {
+            "output_volume": (0, 100),
+            "idle_timeout": (10, 600),
+            "idle_timeout_sec": (10, 600),
+            "max_duration": (30, 1800),
+            "max_duration_sec": (30, 1800),
+        }
+        float_ranges = {
+            "min_box_ratio": (0.03, 0.80),
+            "hold_seconds": (0.2, 10.0),
+            "cooldown_seconds": (0.0, 60.0),
+        }
         clean: Dict[str, Any] = {}
         for k, v in updates.items():
             if k not in allowed_keys:
                 continue
-            if k in ("output_volume", "idle_timeout", "idle_timeout_sec", "max_duration", "max_duration_sec"):
+            if k in int_ranges:
                 try:
-                    clean[k] = str(int(float(v)))
+                    num = int(float(v))
                 except (TypeError, ValueError):
                     raise ValueError(f"参数 {k} 必须为整数")
-            elif k in ("min_box_ratio", "hold_seconds", "cooldown_seconds"):
+                lo, hi = int_ranges[k]
+                if not (lo <= num <= hi):
+                    raise ValueError(f"参数 {k} 超出允许范围 [{lo}, {hi}]")
+                clean[k] = str(num)
+            elif k in float_ranges:
                 try:
-                    clean[k] = str(float(v))
+                    num_f = float(v)
                 except (TypeError, ValueError):
                     raise ValueError(f"参数 {k} 必须为数字")
+                lo_f, hi_f = float_ranges[k]
+                if not (lo_f <= num_f <= hi_f):
+                    raise ValueError(f"参数 {k} 超出允许范围 [{lo_f}, {hi_f}]")
+                clean[k] = str(num_f)
+            elif k == "ocr_base_url":
+                validated = _validate_server_base_url(v)
+                clean[k] = validated or ""
             elif k in ("auto_wake_enabled", "agenthand_mcp_enabled"):
                 if isinstance(v, bool):
                     clean[k] = "true" if v else "false"
@@ -1591,8 +1676,11 @@ class WebAppContext:
         if self.config_sync_fn is not None:
             sync_res = self.config_sync_fn(merged)
             if isinstance(sync_res, dict):
-                sync_status = str(sync_res.get("status") or ("deferred" if sync_res.get("pending") else "synced"))
-                self.pending_sync = bool(sync_res.get("pending", sync_status == "deferred"))
+                is_pending = bool(sync_res.get("pending_sync", sync_res.get("pending", False)))
+                sync_status = str(sync_res.get("status") or ("deferred" if is_pending else "synced"))
+                if is_pending and sync_status in ("synced", "skipped", ""):
+                    sync_status = "deferred"
+                self.pending_sync = is_pending or (sync_status == "deferred")
             elif isinstance(sync_res, bool):
                 sync_status = "synced" if sync_res else "deferred"
                 self.pending_sync = not sync_res
@@ -1836,6 +1924,10 @@ def _make_handler_class(ctx: WebAppContext):
             path = parsed.path
 
             try:
+                if path.startswith("/api/tools/") and not ctx.allow_remote_tools and not _is_loopback_client(self.client_address):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "O5 工具端点仅允许本机回环地址访问"})
+                    return
+
                 if path == "/api/settings":
                     body = self._read_json()
                     result = ctx.save_settings(body)
@@ -1877,13 +1969,18 @@ def _make_handler_class(ctx: WebAppContext):
                         or ctx.ocr_api_key
                         or os.environ.get("MODELBEST_API_KEY")
                     )
-                    base_url = (
-                        str(body.get("base_url") or "").strip()
-                        or raw_settings.get("ocr_base_url")
+                    # 防 SSRF：不接受请求体覆盖服务端 OCR base_url
+                    base_url = _validate_server_base_url(
+                        raw_settings.get("ocr_base_url")
                         or ctx.ocr_base_url
                         or os.environ.get("MODELBEST_BASE_URL")
                     )
                     model = str(body.get("model") or raw_settings.get("ocr_model") or "").strip() or None
+
+                    # 若需自动入库，先校验图片格式与大小上限，避免无谓调用云端识别
+                    if auto_save:
+                        _extract_catalog_image_bytes(img_b64)
+
                     desc_res = ocr_importer.describe_product_from_image(
                         image_base64=img_b64,
                         note=note,
@@ -1900,9 +1997,15 @@ def _make_handler_class(ctx: WebAppContext):
                     item_id: Optional[int] = None
                     if auto_save:
                         item_id = ctx.save_catalog_item(item)
+                        try:
+                            saved_img_path = ctx.save_catalog_image(item_id, img_b64)
+                        except Exception:
+                            # 图片落盘失败时回滚刚插入的商品记录，避免无图脏数据
+                            if hasattr(ctx.storage, "delete_catalog_item"):
+                                ctx.storage.delete_catalog_item(item_id)
+                            raise
                         item["id"] = item_id
                         saved = True
-                        saved_img_path = ctx.save_catalog_image(item_id, img_b64)
                         item["image_path"] = saved_img_path
                         if hasattr(ctx.storage, "update_catalog_item"):
                             updated = ctx.storage.update_catalog_item(item_id, image_path=saved_img_path)
@@ -1934,9 +2037,9 @@ def _make_handler_class(ctx: WebAppContext):
                         or ctx.ocr_api_key
                         or os.environ.get("MODELBEST_API_KEY")
                     )
-                    base_url = (
-                        str(body.get("base_url") or "").strip()
-                        or raw_settings.get("ocr_base_url")
+                    # 防 SSRF：不接受请求体覆盖服务端 OCR base_url
+                    base_url = _validate_server_base_url(
+                        raw_settings.get("ocr_base_url")
                         or ctx.ocr_base_url
                         or os.environ.get("MODELBEST_BASE_URL")
                     )

@@ -66,7 +66,7 @@ ssh root@<CAM_IP> "bash /tmp/preflight.sh"
 
 ```bash
 ssh root@<CAM_IP> "ls -lh /maixapp/apps/desk_greeter/data/ /root/o5_config.json /maixapp/modelbest/run/busy 2>&1"
-ssh root@<CAM_IP> "tail -n 120 /tmp/o5_harness_rs.log 2>&1 || true"
+ssh root@<CAM_IP> "tail -n 120 /maixapp/modelbest/current/apps/map_omni_cam2/o5_harness_rs.log 2>&1 || true"
 ssh root@<CAM_IP> "ps | grep -E 'desk_greeter|o5-harness-rs' | grep -v grep"
 ```
 

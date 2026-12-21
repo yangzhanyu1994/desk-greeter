@@ -43,11 +43,6 @@ FALLBACK_BASE_TEMPLATE: dict[str, Any] = {
             "http": [],
             "mcp": [],
         },
-        "mcp": {
-            "enabled": False,
-            "servers": [],
-            "note": "reserved_for_agent_hand_mcp",
-        },
     },
 }
 
@@ -75,6 +70,7 @@ _PROTECTED_AUTH_KEYS = frozenset(
 )
 
 _pending_lock = threading.Lock()
+_sync_lock = threading.Lock()
 _pending_sync_flag = False
 
 
@@ -189,15 +185,16 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
 
 
 def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, Any]]:
-    """生成 5 个标准 O5 HTTP 自定义工具定义（含完整 JSON Schema）。"""
+    """生成 5 个对齐官方 o5-harness-rs（PRD 6.2）的 HTTP 自定义工具定义。"""
     prefix = base_url.rstrip("/")
     return [
         {
             "name": "lookup_catalog",
             "description": "按关键词查询本店商品或服务的最新名称、别名、价格、库存状态和卖点。报价前必须调用。",
             "url": f"{prefix}/lookup_catalog",
-            "method": "POST",
-            "timeoutMs": 5000,
+            "foreground": True,
+            "background": False,
+            "timeoutSeconds": 8,
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -214,8 +211,9 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
             "name": "get_shop_info",
             "description": "获取门店名称、营业时间、地址、欢迎语、联系说明与常见问题等最新信息。",
             "url": f"{prefix}/get_shop_info",
-            "method": "POST",
-            "timeoutMs": 5000,
+            "foreground": True,
+            "background": False,
+            "timeoutSeconds": 5,
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -227,8 +225,9 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
             "name": "save_lead",
             "description": "保存访客留资信息并联动通知老板（适用于询价、预约、大宗采购、售后登记）。",
             "url": f"{prefix}/save_lead",
-            "method": "POST",
-            "timeoutMs": 6000,
+            "foreground": True,
+            "background": False,
+            "timeoutSeconds": 10,
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -245,7 +244,7 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
                         "description": "访客具体咨询或预约意向摘要",
                     },
                 },
-                "required": ["visitor_name", "contact", "intent"],
+                "required": ["intent"],
                 "additionalProperties": False,
             },
         },
@@ -253,8 +252,9 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
             "name": "notify_owner",
             "description": "向老板推送即时提醒（内置 60 秒同类防刷屏限流）。",
             "url": f"{prefix}/notify_owner",
-            "method": "POST",
-            "timeoutMs": 6000,
+            "foreground": True,
+            "background": False,
+            "timeoutSeconds": 10,
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -264,8 +264,8 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
                     },
                     "urgency": {
                         "type": "string",
-                        "enum": ["low", "normal", "high", "urgent"],
-                        "description": "紧急程度：low/normal/high/urgent",
+                        "enum": ["normal", "urgent"],
+                        "description": "紧急程度：normal/urgent",
                     },
                     "visitor_name": {
                         "type": "string",
@@ -284,8 +284,9 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
             "name": "end_session",
             "description": "在完成送客语后结束当前迎宾会话，通知系统延时切回待机画面。",
             "url": f"{prefix}/end_session",
-            "method": "POST",
-            "timeoutMs": 5000,
+            "foreground": True,
+            "background": False,
+            "timeoutSeconds": 5,
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -376,16 +377,15 @@ def build_o5_config(
                 break
         if not replaced:
             mcp_list.append(agenthand_entry)
+    else:
+        # 关闭开关或清空 URL 时仅移除 agenthand 条目，保留其他第三方 MCP 配置
+        mcp_list = [
+            item
+            for item in mcp_list
+            if not (isinstance(item, dict) and item.get("name") == "agenthand")
+        ]
     custom["mcp"] = mcp_list
     tools["custom"] = custom
-
-    # 兼容保留顶层 tools.mcp 预留节点
-    if "mcp" not in tools or not isinstance(tools.get("mcp"), dict):
-        tools["mcp"] = {
-            "enabled": False,
-            "servers": [],
-            "note": "reserved_for_agent_hand_mcp",
-        }
     merged["tools"] = tools
 
     return merged
@@ -449,30 +449,31 @@ def safe_sync(
     - active=True：绝不直接写盘，仅标记 pending_sync=True；
     - active=False：读取现有目标文件保留鉴权字段，合并模板并原子落盘，同时清除 pending_sync。
     """
-    if active:
-        _set_pending_sync(True, storage=storage)
-        return {
-            "synced": False,
-            "pending_sync": True,
-            "path": str(target_path),
-            "reason": "active_session_deferred",
-        }
+    with _sync_lock:
+        if active:
+            _set_pending_sync(True, storage=storage)
+            return {
+                "synced": False,
+                "pending_sync": True,
+                "path": str(target_path),
+                "reason": "active_session_deferred",
+            }
 
-    existing = _load_json_dict(target_path)
-    merged = build_o5_config(
-        settings=settings,
-        existing_config=existing,
-        example_path=example_path,
-        tools_base_url=tools_base_url,
-    )
-    written_path = atomic_write_json(target_path, merged)
-    _set_pending_sync(False, storage=storage)
-    return {
-        "synced": True,
-        "pending_sync": False,
-        "path": str(written_path),
-        "reason": "synced",
-    }
+        existing = _load_json_dict(target_path)
+        merged = build_o5_config(
+            settings=settings,
+            existing_config=existing,
+            example_path=example_path,
+            tools_base_url=tools_base_url,
+        )
+        written_path = atomic_write_json(target_path, merged)
+        _set_pending_sync(False, storage=storage)
+        return {
+            "synced": True,
+            "pending_sync": False,
+            "path": str(written_path),
+            "reason": "synced",
+        }
 
 
 def flush_pending_sync(

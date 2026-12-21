@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import gc
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import threading
@@ -27,16 +28,21 @@ from typing import Any, Callable, List, Optional, Sequence
 DEFAULT_O5_BINARY = "/maixapp/modelbest/current/apps/map_omni_cam2/o5-harness-rs"
 DEFAULT_O5_LOG_PATH = "/maixapp/modelbest/current/apps/map_omni_cam2/o5_harness_rs.log"
 
+AUTH_ERROR_CODE_RE = re.compile(
+    r"(?:\bhttp[/\d.\s]*|\bstatus[=:\s]*|\bcode[=:\s]*|\berror[=:\s]*)(?:401|403)\b"
+    r"|\b401\s+unauthorized\b"
+    r"|\b403\s+forbidden\b",
+    re.IGNORECASE,
+)
+
 AUTH_ERROR_KEYWORDS = (
-    "401",
     "unauthorized",
+    "forbidden",
     "未绑定",
     "invalid api key",
     "invalid_api_key",
     "auth failed",
     "authentication failed",
-    "forbidden",
-    "403",
 )
 
 
@@ -52,6 +58,7 @@ class O5SupervisorConfig:
     camera_release_wait: float = 0.4
     terminate_timeout: float = 5.0
     cooldown_seconds: float = 5.0
+    post_exit_wait: float = 0.3
     poll_interval: float = 0.25
     default_end_delay: float = 3.0
 
@@ -106,9 +113,15 @@ def release_camera(
 
 
 def detect_auth_error(text: str) -> Optional[str]:
-    """检测日志片段中是否包含 401/未绑定等鉴权错误。"""
+    """检测日志片段中是否包含明确的 401/403 或未绑定等鉴权错误。
+
+    采用带词边界与上下文的正则，避免把时间戳（如 14:03:00）或耗时（403ms）误判为鉴权异常。
+    """
     if not text:
         return None
+    code_match = AUTH_ERROR_CODE_RE.search(text)
+    if code_match is not None:
+        return f"auth_error:{code_match.group(0).strip().lower()}"
     lowered = text.lower()
     for keyword in AUTH_ERROR_KEYWORDS:
         if keyword in lowered:
@@ -166,12 +179,15 @@ def _default_cleanup_stale(binary_path: str) -> int:
 
 def _default_subprocess_factory(cmd: Sequence[str], **kwargs: Any) -> subprocess.Popen:
     """默认子进程启动工厂，使用独立进程组以便可靠回收。"""
-    return subprocess.Popen(
-        list(cmd),
-        stdout=kwargs.get("stdout", subprocess.DEVNULL),
-        stderr=kwargs.get("stderr", subprocess.DEVNULL),
-        start_new_session=True,
-    )
+    popen_kwargs: dict[str, Any] = {
+        "stdout": kwargs.get("stdout", subprocess.DEVNULL),
+        "stderr": kwargs.get("stderr", subprocess.DEVNULL),
+        "start_new_session": True,
+    }
+    cwd = kwargs.get("cwd")
+    if cwd:
+        popen_kwargs["cwd"] = cwd
+    return subprocess.Popen(list(cmd), **popen_kwargs)
 
 
 class O5Supervisor:
@@ -193,10 +209,12 @@ class O5Supervisor:
         cleanup_stale_cb: Optional[Callable[[str], int]] = None,
         on_session_end: Optional[Callable[[SessionResult], None]] = None,
         on_sync_pending: Optional[Callable[[], None]] = None,
+        on_tick: Optional[Callable[[float], None]] = None,
         log_fn: Optional[Callable[[str], None]] = None,
     ) -> None:
         self.config = config if config is not None else O5SupervisorConfig()
         self._subprocess_factory = subprocess_factory or _default_subprocess_factory
+        self._using_default_factory = subprocess_factory is None
         self._clock = clock
         self._wall_clock = wall_clock
         self._sleeper = sleeper
@@ -204,7 +222,9 @@ class O5Supervisor:
         self._cleanup_stale_cb = cleanup_stale_cb or _default_cleanup_stale
         self._on_session_end = on_session_end
         self._on_sync_pending = on_sync_pending
+        self._on_tick = on_tick
         self._log_fn = log_fn or (lambda msg: None)
+        self._log_fp: Any = None
 
         self._lock = threading.Lock()
         self._proc: Any = None
@@ -392,7 +412,23 @@ class O5Supervisor:
 
         cmd = self.build_command()
         self._log_fn(f"启动 O5 子进程: {' '.join(cmd)}")
-        proc = self._subprocess_factory(cmd)
+        if self._using_default_factory:
+            bin_parent = Path(self.config.binary_path).parent
+            cwd_arg = str(bin_parent) if bin_parent.is_dir() else None
+            log_fp = None
+            try:
+                log_path = Path(self.config.log_path)
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                log_fp = log_path.open("ab")
+            except OSError as exc:
+                self._log_fn(f"无法打开 O5 日志文件用于重定向 ({self.config.log_path}): {exc}")
+                log_fp = None
+            self._log_fp = log_fp
+            stdout_arg = log_fp if log_fp is not None else subprocess.DEVNULL
+            stderr_arg = log_fp if log_fp is not None else subprocess.DEVNULL
+            proc = self._subprocess_factory(cmd, cwd=cwd_arg, stdout=stdout_arg, stderr=stderr_arg)
+        else:
+            proc = self._subprocess_factory(cmd)
         with self._lock:
             self._proc = proc
             self._active = True
@@ -469,10 +505,22 @@ class O5Supervisor:
             if decision is not None:
                 end_reason = decision
                 break
+            if self._on_tick is not None:
+                try:
+                    self._on_tick(self._clock())
+                except Exception as exc:
+                    self._log_fn(f"O5 会话 on_tick 回调异常: {exc}")
             if self.config.poll_interval > 0:
                 self._sleeper(self.config.poll_interval)
 
         exit_code = self._terminate_process(proc)
+        if self._log_fp is not None:
+            try:
+                self._log_fp.flush()
+                self._log_fp.close()
+            except Exception:
+                pass
+            self._log_fp = None
         ended_mono = self._clock()
         ended_wall = self._wall_clock()
 
@@ -498,9 +546,9 @@ class O5Supervisor:
             needs_error_recover=needs_recover,
         )
 
-        # 确认进程退出后冷却一段时间再让主循环重开摄像头
-        if self.config.cooldown_seconds > 0:
-            self._sleeper(self.config.cooldown_seconds)
+        # 确认进程退出后做极短硬件回收缓冲，立即交还待机屏并由 GuardStateMachine 控制自动唤醒冷却
+        if self.config.post_exit_wait > 0:
+            self._sleeper(self.config.post_exit_wait)
 
         self._finalize_callbacks(result)
         return result

@@ -32,6 +32,32 @@ _CATALOG_EDITABLE_FIELDS = (
 # 防止 Excel/WPS 打开 CSV 时将公式前缀当做可执行表达式
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
+# 库存状态规范化映射（统一为中文展示值）
+_STOCK_STATUS_MAP = {
+    "in_stock": "在售",
+    "available": "在售",
+    "有货": "在售",
+    "在售": "在售",
+    "low_stock": "紧张",
+    "low": "紧张",
+    "紧张": "紧张",
+    "少量": "紧张",
+    "out_of_stock": "售罄",
+    "sold_out": "售罄",
+    "缺货": "售罄",
+    "售罄": "售罄",
+    "pending": "待确认",
+    "待确认": "待确认",
+}
+
+
+def normalize_stock_status(status: str) -> str:
+    """将中英文库存状态统一规范为：在售 / 紧张 / 售罄 / 待确认。"""
+    cleaned = str(status or "").strip()
+    if not cleaned:
+        return "在售"
+    return _STOCK_STATUS_MAP.get(cleaned.lower(), cleaned)
+
 
 def _now_iso() -> str:
     """返回本地时间的 ISO 8601 字符串（精确到秒）。"""
@@ -256,7 +282,7 @@ class GreeterStorage:
         aliases: str = "",
         category: str = "",
         price: str = "",
-        stock_status: str = "in_stock",
+        stock_status: str = "在售",
         highlights: str = "",
         enabled: bool = True,
         image_path: str = "",
@@ -278,7 +304,7 @@ class GreeterStorage:
                     str(aliases or "").strip(),
                     str(category or "").strip(),
                     str(price or "").strip(),
-                    str(stock_status or "in_stock").strip(),
+                    normalize_stock_status(stock_status),
                     str(highlights or "").strip(),
                     str(image_path or "").strip(),
                     1 if enabled else 0,
@@ -311,6 +337,8 @@ class GreeterStorage:
                 val = fields[field]
                 if field == "enabled":
                     values.append(1 if val else 0)
+                elif field == "stock_status":
+                    values.append(normalize_stock_status(val))
                 else:
                     values.append(str(val or "").strip())
 
@@ -386,7 +414,7 @@ class GreeterStorage:
                         str(item.get("aliases", "") or "").strip(),
                         str(item.get("category", "") or "").strip(),
                         str(item.get("price", "") or "").strip(),
-                        str(item.get("stock_status", "in_stock") or "in_stock").strip(),
+                        normalize_stock_status(item.get("stock_status", "在售")),
                         str(item.get("highlights", "") or "").strip(),
                         str(item.get("image_path", "") or "").strip(),
                         1 if item.get("enabled", True) else 0,

@@ -47,7 +47,53 @@ from greeter.web_server import (
 
 
 DEFAULT_BUSY_LOCK_PATH = "/maixapp/modelbest/run/busy"
-DEFAULT_DETECTOR_MODEL = "/root/models/yolov5s.mud"
+DEFAULT_DETECTOR_MODEL = "/root/models/yolo11n.mud"
+
+
+def resolve_detector_model(
+    configured_path: str,
+    models_dir: str = "/root/models",
+) -> Optional[str]:
+    """解析可用的人形检测 .mud 模型路径，按 YOLO11n -> YOLO11 -> YOLOv8n -> YOLOv5s -> 任意 YOLO 自动探测。"""
+    if configured_path and Path(configured_path).is_file():
+        return configured_path
+    root = Path(models_dir)
+    if not root.is_dir():
+        return None
+    patterns = ("yolo11n*.mud", "yolo11*.mud", "yolov8n*.mud", "yolov5s*.mud", "yolo*.mud")
+    for pat in patterns:
+        matches = sorted(str(p) for p in root.glob(pat) if p.is_file())
+        if matches:
+            return matches[0]
+    return None
+
+
+def _load_detector(nn_mod: Any, model_path: str, log_fn: Any = None) -> Any:
+    """按模型文件名自动选择 nn.YOLO11 / nn.YOLOv8 / nn.YOLOv5 并安全回退。"""
+    name = Path(model_path).name.lower()
+    if "yolo11" in name:
+        order = ("YOLO11", "YOLOv8", "YOLOv5")
+    elif "yolov8" in name:
+        order = ("YOLOv8", "YOLO11", "YOLOv5")
+    else:
+        order = ("YOLOv5", "YOLO11", "YOLOv8")
+
+    last_exc: Optional[Exception] = None
+    for cls_name in order:
+        cls = getattr(nn_mod, cls_name, None)
+        if cls is None:
+            continue
+        try:
+            det = cls(model=model_path)
+            if callable(log_fn):
+                log_fn(f"已加载人形检测模型: {model_path} ({cls_name})")
+            return det
+        except Exception as exc:
+            last_exc = exc
+            continue
+    if callable(log_fn):
+        log_fn(f"警告: 加载人形检测模型失败 ({model_path}): {last_exc}")
+    return None
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -212,6 +258,8 @@ class DeskGreeterApp:
         self._stop_event = threading.Event()
         self._active_session_id: Optional[int] = None
         self._auto_wake_enabled: bool = _parse_bool(settings.get("auto_wake_enabled"), True)
+        self._last_active_tick_ui: float = 0.0
+        self._last_active_matched_key: str = ""
         self._cam: Any = None
         self._detector: Any = None
         self._disp: Any = None
@@ -235,6 +283,7 @@ class DeskGreeterApp:
             release_camera_cb=self._release_camera_for_o5,
             on_session_end=self._handle_session_end,
             on_sync_pending=self._flush_pending_sync,
+            on_tick=self._on_active_tick,
             log_fn=self._log,
         )
 
@@ -328,7 +377,37 @@ class DeskGreeterApp:
     def _release_camera_for_o5(self) -> None:
         cam = self._cam
         self._cam = None
-        release_camera(cam, wait_seconds=self.supervisor.config.camera_release_wait)
+        # 等待统一由 O5Supervisor 的 camera_release_wait (0.4s) 执行，避免双倍等待
+        release_camera(cam, wait_seconds=0.0)
+
+    def _on_active_tick(self, now: float) -> None:
+        """O5 会话期间每秒轻量刷新商品核对卡并检测触屏退出按钮。"""
+        if self._ts is not None:
+            try:
+                tx, ty, pressed = self._ts.read()
+                if pressed and hit_test(tx, ty) == "exit":
+                    self._log("会话中用户点击退出按钮，结束当前 O5 会话。")
+                    self.supervisor.request_stop(reason="touch_exit")
+                    return
+            except Exception:
+                pass
+        if now - self._last_active_tick_ui < 1.0:
+            return
+        self._last_active_tick_ui = now
+        try:
+            getter = getattr(self.web_context, "get_last_matched_item", None)
+            matched = getter(max_age_sec=20.0) if callable(getter) else None
+            key = (
+                f"{matched.get('id')}|{matched.get('matched_at')}"
+                if isinstance(matched, dict)
+                else ""
+            )
+            if key != self._last_active_matched_key:
+                self._last_active_matched_key = key
+                settings = _read_settings(self.storage)
+                self._ui.show(self._disp, self._build_view_state(settings))
+        except Exception:
+            pass
 
     def _open_hardware(self) -> None:
         from maix import camera, display, nn, touchscreen  # type: ignore
@@ -337,8 +416,15 @@ class DeskGreeterApp:
             self._disp = display.Display()
         if self._ts is None:
             self._ts = touchscreen.TouchScreen()
-        if self._detector is None and Path(self.args.detector_model).is_file():
-            self._detector = nn.YOLOv5(model=self.args.detector_model)
+        if self._detector is None:
+            model_path = resolve_detector_model(self.args.detector_model)
+            if model_path is None:
+                self._log(
+                    f"警告: 未找到人形检测模型 (configured={self.args.detector_model}, dir=/root/models)，"
+                    "将仅支持手动触控/Web 唤醒。"
+                )
+            else:
+                self._detector = _load_detector(nn, model_path, log_fn=self._log)
         if self._cam is None:
             w = self._detector.input_width() if self._detector is not None else 640
             h = self._detector.input_height() if self._detector is not None else 480
@@ -405,14 +491,17 @@ class DeskGreeterApp:
             self._log(f"创建会话记录失败: {exc}")
             self._active_session_id = None
 
+        self._last_active_tick_ui = 0.0
+        self._last_active_matched_key = ""
         self.guard.mark_active()
         result = self.supervisor.run_session(trigger_type=trigger_type)
         self.guard.begin_handoff_standby()
 
         if result.needs_error_recover:
             self.guard.enter_error_recover(reason=result.error_message or result.end_reason)
+            self._ui.show(self._disp, self._build_view_state(settings))
         else:
-            self.guard.complete_standby(enter_cooldown=False)
+            self.guard.complete_standby(enter_cooldown=True)
 
     def run(self) -> int:
         """启动 DeskGreeter 主循环。"""
@@ -443,8 +532,16 @@ class DeskGreeterApp:
                 )
                 return 1
 
+            settings = _read_settings(self.storage)
+            try:
+                self._handle_config_sync(settings)
+            except Exception as exc:
+                self._log(f"警告: 启动同步 o5_config.json 失败: {exc}")
+
             self._open_hardware()
             last_ui_refresh = 0.0
+            last_settings_refresh = time.monotonic()
+            was_pressed = False
             cam_fail_count = 0
             max_cam_failures = 5
             self._log("进入板端守门待机主循环。")
@@ -452,9 +549,11 @@ class DeskGreeterApp:
             while not self._stop_event.is_set():
                 now = time.monotonic()
                 self.guard.tick(now)
-                settings = _read_settings(self.storage)
-                # STANDBY 循环内热更新灵敏度、超时与自动唤醒开关
-                self._refresh_thresholds_from_settings(settings)
+                # 降频至每 1.0s 读取一次 SQLite 设置，避免 20Hz 空转查库
+                if now - last_settings_refresh >= 1.0:
+                    settings = _read_settings(self.storage)
+                    self._refresh_thresholds_from_settings(settings)
+                    last_settings_refresh = now
 
                 if self._cam is None:
                     try:
@@ -465,21 +564,28 @@ class DeskGreeterApp:
                         self._log(f"打开摄像头失败 ({cam_fail_count}/{max_cam_failures}): {exc}")
                         if cam_fail_count >= max_cam_failures:
                             self.guard.enter_error_recover(reason=f"camera_open_failed:{exc}", now=now)
+                            self._ui.show(self._disp, self._build_view_state(settings))
                             cam_fail_count = 0
                         time.sleep(0.5)
                         continue
 
-                # 读取触屏事件
+                # 读取触屏事件（加异常保护与按下边沿检测防长按连发）
                 if self._ts is not None:
-                    tx, ty, pressed = self._ts.read()
-                    if pressed:
+                    try:
+                        tx, ty, pressed = self._ts.read()
+                    except Exception as exc:
+                        self._log(f"读取触屏异常: {exc}")
+                        tx, ty, pressed = 0, 0, False
+                    if pressed and not was_pressed:
                         action = hit_test(tx, ty)
                         if action == "exit":
                             self._log("用户点击屏幕退出按钮。")
                             break
                         if action == "consult" and self.guard.request_manual_trigger("touch_button", now):
+                            was_pressed = True
                             self._run_o5_session("touch_button", settings)
                             continue
+                    was_pressed = bool(pressed)
 
                 # 定时刷新待机迎宾屏（约 1 Hz）
                 if now - last_ui_refresh >= 1.0:
@@ -501,6 +607,7 @@ class DeskGreeterApp:
                         self._release_camera_for_o5()
                         if cam_fail_count >= max_cam_failures:
                             self.guard.enter_error_recover(reason=f"camera_read_failed:{exc}", now=now)
+                            self._ui.show(self._disp, self._build_view_state(settings))
                             cam_fail_count = 0
                         time.sleep(0.5)
                         continue

@@ -163,7 +163,7 @@ class TestStorage(unittest.TestCase):
 
         updated = self.store.update_catalog_item(item1["id"], price="30元", stock_status="low_stock")
         self.assertEqual(updated["price"], "30元")
-        self.assertEqual(updated["stock_status"], "low_stock")
+        self.assertEqual(updated["stock_status"], "紧张")
 
         # 检索覆盖 name / aliases / category / highlights
         self.assertEqual(len(self.store.search_catalog("Latte")), 1)
@@ -425,12 +425,23 @@ class TestO5ConfigGen(unittest.TestCase):
             names,
             {"lookup_catalog", "get_shop_info", "save_lead", "notify_owner", "end_session"},
         )
+        tool_by_name = {t["name"]: t for t in tools}
         for tool in tools:
             self.assertTrue(tool["url"].startswith("http://127.0.0.1:8088/api/tools/"))
-            self.assertEqual(tool["method"], "POST")
+            self.assertIs(tool["foreground"], True)
+            self.assertIs(tool["background"], False)
+            self.assertIsInstance(tool["timeoutSeconds"], int)
+            self.assertNotIn("method", tool)
+            self.assertNotIn("timeoutMs", tool)
             self.assertIn("parameters", tool)
             self.assertEqual(tool["parameters"]["type"], "object")
-        self.assertIn("mcp", cfg["tools"])
+        self.assertEqual(tool_by_name["save_lead"]["parameters"]["required"], ["intent"])
+        self.assertEqual(
+            tool_by_name["notify_owner"]["parameters"]["properties"]["urgency"]["enum"],
+            ["normal", "urgent"],
+        )
+        self.assertNotIn("mcp", cfg["tools"])
+        self.assertIn("mcp", cfg["tools"]["custom"])
 
     def test_safe_sync_defers_when_active_and_writes_atomically(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -475,6 +486,7 @@ class TestOcrImporter(unittest.TestCase):
 
     def test_parse_with_fence_and_preamble(self) -> None:
         raw = (
+            "<think>先分析图片里的[菜单]内容 {draft}</think>\n"
             "好的，已为您识别图片中的价目表如下：\n"
             "```json\n"
             '[{"name": "拿铁", "aliases": ["Latte", "奶咖"], "category": "咖啡", '
@@ -952,6 +964,12 @@ class TestSupervisor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "o5_harness_rs.log"
             log_path.write_text("", encoding="utf-8")
+
+            # 401/403 裸数字不误报，上下文鉴权错误正常命中
+            self.assertIsNone(supervisor_mod.detect_auth_error("2026-12-21 14:03:00 INFO ok"))
+            self.assertIsNone(supervisor_mod.detect_auth_error("connected port 4012 latency 403ms"))
+            self.assertIsNotNone(supervisor_mod.detect_auth_error("HTTP 401 Unauthorized"))
+            self.assertIsNotNone(supervisor_mod.detect_auth_error("设备未绑定"))
 
             # 401 快速退回
             clock = FakeClock(100.0)
