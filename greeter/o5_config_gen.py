@@ -329,6 +329,10 @@ def build_o5_config(
     fg["omniMode"] = "video"
     fg["protocolVersion"] = "5"
     fg["autoStartSession"] = True
+    if not str(fg.get("apiKey") or "").strip():
+        fallback_key = str(cfg_settings.get("ocr_api_key") or "").strip()
+        if fallback_key:
+            fg["apiKey"] = fallback_key
     fg["voice"] = str(cfg_settings.get("voice") or fg.get("voice") or DEFAULT_VOICE).strip()
     fg["taskPrompt"] = render_task_prompt(cfg_settings)
     merged["foreground"] = fg

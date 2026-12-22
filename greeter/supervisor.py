@@ -413,7 +413,15 @@ class O5Supervisor:
         cmd = self.build_command()
         self._log_fn(f"启动 O5 子进程: {' '.join(cmd)}")
         if self._using_default_factory:
-            bin_parent = Path(self.config.binary_path).parent
+            bin_path = Path(self.config.binary_path)
+            bin_parent = bin_path.parent
+            # OTA 解包后的 o5-* 二进制默认为 0644，启动前补齐可执行权限
+            for exe in (bin_path, bin_parent / "o5-hwref-capture", bin_parent / "o5-axera-capture"):
+                try:
+                    if exe.is_file() and (exe.stat().st_mode & 0o111) != 0o111:
+                        exe.chmod(exe.stat().st_mode | 0o755)
+                except OSError:
+                    pass
             cwd_arg = str(bin_parent) if bin_parent.is_dir() else None
             log_fp = None
             try:
