@@ -835,6 +835,31 @@ def synthesize_speech_wav(
     }
 
 
+_MODEL_CODE_RE = re.compile(r"[A-Za-z]+\d+[A-Za-z0-9]*|\d+[A-Za-z]+")
+
+
+def is_ambiguous_visual_match(
+    user_text: str,
+    visual_name: str,
+    matched_items: List[Dict[str, Any]],
+) -> bool:
+    """判断拍照识物是否命中多款相似商品且尚未唯一锁定具体型号。"""
+    if not visual_name or len(matched_items or []) < 2:
+        return False
+    codes = {m.lower() for m in _MODEL_CODE_RE.findall(f"{user_text or ''} {visual_name}")}
+    if codes:
+        exact = [
+            it for it in matched_items
+            if all(
+                c in f"{it.get('name') or ''} {it.get('aliases') or ''}".lower()
+                for c in codes
+            )
+        ]
+        if len(exact) == 1:
+            return False
+    return True
+
+
 def chat_reception_reply(
     user_text: str,
     shop_info: Dict[str, Any],
@@ -869,20 +894,26 @@ def chat_reception_reply(
         wifi_info = f"Wi-Fi 名称 {shop_info.get('wifi_ssid')}，密码 {shop_info.get('wifi_password') or '无'}"
 
     item_lines: List[str] = []
-    for it in (matched_items or [])[:8]:
+    for it in (matched_items or [])[:12]:
         name = str(it.get("name") or "").strip()
+        aliases = str(it.get("aliases") or "").strip()
         price = str(it.get("price") or "待确认").strip() or "待确认"
         status = str(it.get("stock_status") or "在售").strip()
         hl = str(it.get("highlights") or "").strip()[:80]
-        item_lines.append(f"- {name}｜标价：{price}｜状态：{status}" + (f"｜卖点：{hl}" if hl else ""))
+        spec_part = f"（{aliases}）" if aliases else ""
+        item_lines.append(f"- {name}{spec_part}｜标价：{price}｜状态：{status}" + (f"｜卖点：{hl}" if hl else ""))
     catalog_block = "\n".join(item_lines) if item_lines else "（本次未在门店商品库检索到匹配商品）"
 
+    visual_name = ""
     visual_block = ""
     if isinstance(visual_desc, dict) and visual_desc.get("name"):
+        visual_name = str(visual_desc.get("name") or "").strip()
         visual_block = (
-            f"\n【顾客刚刚展示的实物画面】识别品名：{visual_desc.get('name', '')}；"
+            f"\n【顾客刚刚展示的实物画面】识别品名：{visual_name}；"
             f"外观特征：{visual_desc.get('highlights', '')}（仅作视觉线索，严禁采用视觉模型猜出的价格）"
         )
+
+    ambiguous_visual = is_ambiguous_visual_match(user_text, visual_name, matched_items or [])
 
     system_prompt = (
         f"你是「{shop_name}」的前台 AI 智能接待员，正在和顾客语音对话。\n"
@@ -892,7 +923,13 @@ def chat_reception_reply(
         + "\n严格规则：\n"
         "1. 只能根据下方【门店商品库检索结果】如实报出商品名称、标价和库存状态；\n"
         "2. 查不到商品或标价为“待确认”时，严禁猜测、估算或编造价格，必须礼貌引导顾客扫码联系老板核实；\n"
-        "3. 输出自然亲切的口语短句（2 到 4 句，不超过 120 字），适合直接语音朗读，不要使用 Markdown、星号、编号列表或表情符号。"
+        "3. 当下方存在【顾客刚刚展示的实物画面】时，说明你已经看到了顾客拍照展示的商品，严禁反问“您指的是哪一款”或让顾客报品名；"
+        "若商品库已唯一匹配到记录，直接围绕匹配商品如实回答价格与库存；若商品库未匹配到，直接点出识别到的商品名称并说明门店库暂未查到，再引导扫码联系老板核实；\n"
+        "4. 当顾客仅凭照片询问且商品库检索到多款不同类型的相似商品（含不同型号或功率规格）、仅靠画面无法确认是哪一款时，"
+        "严禁随机挑选其中一款当作顾客拍的商品直接报价；必须告知顾客我们库里有几种不同类型的相似款式，并礼貌请顾客看一下具体型号告诉我们再帮他精准查询；\n"
+        "5. 当顾客口头询问某类商品“有几种/有哪些/选哪款”时，必须把【门店商品库检索结果】中所有不同型号的主体商品介绍齐全并报出价格"
+        "（同型号不同颜色或规格可合并说明），不要漏报，也不要把轨道、传动箱、配件等辅件算作主体设备；\n"
+        "6. 输出自然亲切的口语短句，单品回答 2 到 4 句（约 120 字内），列举多款商品时可适当放宽到 220 字内以保证型号齐全；适合直接语音朗读，不要使用 Markdown、星号、编号列表或表情符号。"
         f"\n【门店商品库检索结果】\n{catalog_block}{visual_block}"
     )
 
@@ -902,7 +939,16 @@ def chat_reception_reply(
         content = str(turn.get("content") or "").strip()
         if role in ("user", "assistant") and content:
             messages.append({"role": role, "content": content[:300]})
-    messages.append({"role": "user", "content": (user_text or "请帮我介绍一下这件商品和价格").strip()[:400]})
+    effective_user_text = (user_text or "请帮我介绍一下这件商品和价格").strip()[:400]
+    if visual_name:
+        if ambiguous_visual:
+            effective_user_text = (
+                f"{effective_user_text}（顾客同时展示了实物照片，画面识别为：{visual_name}；"
+                "注意：库内检索到多款相似型号，切勿随机挑一款报价，请先说明我们库里有几种不同类型的相似款式，请顾客方便看一下具体型号告诉我们再帮他查）"
+            )
+        else:
+            effective_user_text = f"{effective_user_text}（顾客同时展示了实物照片，画面识别为：{visual_name}）"
+    messages.append({"role": "user", "content": effective_user_text})
 
     endpoint = _build_chat_endpoint(resolved_url)
     body = {
