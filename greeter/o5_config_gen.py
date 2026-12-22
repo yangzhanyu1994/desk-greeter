@@ -352,6 +352,9 @@ def build_o5_config(
     audio["outputVolume"] = _clamp_volume(
         cfg_settings.get("output_volume", audio.get("outputVolume", DEFAULT_OUTPUT_VOLUME))
     )
+    # 开启播报期间麦克风门控 + 残余回声保护，彻底杜绝 AI 长句介绍被自身回声中途掐断
+    audio["micGateWhilePlaying"] = True
+    audio["gateTailMs"] = 350
     audio["residualEchoGuard"] = True
     audio["micDuckWhilePlaying"] = 0.45
     merged["audio"] = audio
