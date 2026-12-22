@@ -366,6 +366,15 @@ def build_o5_config(
         video["jpegQuality"] = max(int(video.get("jpegQuality") or 0), 85)
         merged["video"] = video
 
+    # 指向空显示喂流进程，由 DeskGreeter 主程序独占 2.4" 屏，避免与 feeder_display.py 争抢 VO 驱动
+    noop_feeder = Path(__file__).resolve().parent / "noop_display_feeder.py"
+    if noop_feeder.is_file():
+        device = merged.get("device")
+        if not isinstance(device, dict):
+            device = {}
+        device["displayFeederPath"] = str(noop_feeder)
+        merged["device"] = device
+
     # 注入 tools.custom.http 并按开关安全注入 AgentHand Streamable HTTP MCP
     tools = merged.get("tools")
     if not isinstance(tools, dict):

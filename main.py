@@ -234,6 +234,46 @@ def _read_settings(storage: GreeterStorage) -> dict[str, str]:
     return {}
 
 
+def _escape_launcher_supervision() -> bool:
+    """从桌面 launcher.service 启动时先将自身移出其 cgroup，避免拉起 o5-harness-rs 后被 systemd 连带 SIGTERM 杀掉。"""
+    try:
+        cgroup_file = Path("/proc/self/cgroup")
+        if not cgroup_file.is_file() or "launcher.service" not in cgroup_file.read_text(encoding="utf-8", errors="ignore"):
+            return False
+        Path("/sys/fs/cgroup/cgroup.procs").write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        return False
+    try:
+        os.setsid()
+    except OSError:
+        pass
+    try:
+        subprocess.run(
+            ["pkill", "-9", "-f", "launcher_daemon"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+            check=False,
+        )
+    except Exception:
+        pass
+    return True
+
+
+def _restore_launcher_service() -> None:
+    """DeskGreeter 退出并释放硬件后，恢复系统桌面 launcher.service。"""
+    try:
+        subprocess.Popen(
+            ["systemctl", "start", "launcher.service"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        pass
+
+
 class DeskGreeterApp:
     """DeskGreeter 板端应用主控制器。"""
 
@@ -264,6 +304,7 @@ class DeskGreeterApp:
         self._auto_wake_enabled: bool = _parse_bool(settings.get("auto_wake_enabled"), True)
         self._last_active_tick_ui: float = 0.0
         self._last_active_matched_key: str = ""
+        self._escaped_launcher: bool = False
         self._cam: Any = None
         self._detector: Any = None
         self._disp: Any = None
@@ -572,22 +613,39 @@ class DeskGreeterApp:
         wav_path = self._ensure_welcome_wav(settings)
         if wav_path is None or not wav_path.is_file():
             return
-        # MaixCAM2 无默认 ALSA 设备，必须优先指定 plughw:0,1，且同步播完再交接声卡给 O5
+        # MaixCAM2 无默认 ALSA 设备，必须优先指定 plughw:0,1，且同步播完并留出声卡释放缓冲再交接给 O5
         for args in ([aplay_bin, "-q", "-D", "plughw:0,1", str(wav_path)], [aplay_bin, "-q", str(wav_path)]):
             try:
                 proc = subprocess.run(args, capture_output=True, timeout=15)
                 if proc.returncode == 0:
+                    time.sleep(0.4)
                     return
             except Exception:
                 continue
 
+    def _trace_session(self, step: str) -> None:
+        """将唤醒交接关键步骤同步 fsync 到持久化日志，避免硬件异常重启丢失现场。"""
+        try:
+            trace_path = self.data_dir / "session_trace.log"
+            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            with trace_path.open("a", encoding="utf-8") as fh:
+                fh.write(f"[{ts}] {step}\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+        except Exception:
+            pass
+
     def _run_o5_session(self, trigger_type: str, settings: dict[str, Any]) -> None:
         # 新会话开始前清空上一轮商品核对卡，避免屏幕上残留旧商品图
+        self._trace_session(f"session_begin trigger={trigger_type}")
         self.web_context.set_last_matched_item(None)
         self._last_active_matched_key = ""
         self._ui.show(self._disp, self._build_view_state(settings))
+        self._trace_session("flash_start")
         self._flash_welcome_light(0.35)
+        self._trace_session("welcome_start")
         self._play_welcome_greeting(settings)
+        self._trace_session("welcome_done")
         try:
             sess = self.storage.create_session(trigger_type=trigger_type)
             self._active_session_id = int(sess["id"])
@@ -598,7 +656,9 @@ class DeskGreeterApp:
         self._last_active_tick_ui = 0.0
         self._last_active_matched_key = ""
         self.guard.mark_active()
+        self._trace_session("o5_launch")
         result = self.supervisor.run_session(trigger_type=trigger_type)
+        self._trace_session(f"o5_exit reason={result.end_reason} code={result.exit_code}")
         self.guard.begin_handoff_standby()
 
         if result.needs_error_recover:
@@ -635,6 +695,11 @@ class DeskGreeterApp:
                     "电脑端联调请运行 run_local.py，或使用 --dry-run 做无硬件自检。"
                 )
                 return 1
+
+            # 从桌面图标启动时脱离 launcher.service cgroup，防止 o5-harness-rs 清理 launcher 时连带杀掉主进程
+            self._escaped_launcher = _escape_launcher_supervision()
+            if self._escaped_launcher:
+                self._log("已脱离 launcher.service cgroup，退出时将自动恢复桌面。")
 
             settings = _read_settings(self.storage)
             try:
@@ -752,6 +817,9 @@ class DeskGreeterApp:
             except Exception:
                 pass
             self.busy_lock.release()
+            if self._escaped_launcher:
+                time.sleep(0.4)
+                _restore_launcher_service()
             self._log("DeskGreeter 已安全退出。")
 
 
