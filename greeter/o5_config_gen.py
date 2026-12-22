@@ -345,13 +345,15 @@ def build_o5_config(
     fg["taskPrompt"] = render_task_prompt(cfg_settings)
     merged["foreground"] = fg
 
-    # 注入 audio.outputVolume 与更清晰的视频采样参数（便于看清实物外观与型号文字）
+    # 注入 audio.outputVolume 与防自打断回声保护（避免扬声器回声灌入麦克风截断后半句）
     audio = merged.get("audio")
     if not isinstance(audio, dict):
         audio = {}
     audio["outputVolume"] = _clamp_volume(
         cfg_settings.get("output_volume", audio.get("outputVolume", DEFAULT_OUTPUT_VOLUME))
     )
+    audio["residualEchoGuard"] = True
+    audio["micDuckWhilePlaying"] = 0.45
     merged["audio"] = audio
 
     video = merged.get("video")
