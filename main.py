@@ -767,7 +767,9 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser.add_argument("--o5-config", default="", help="o5_config.json 输出路径（默认按官方路径）")
     parser.add_argument("--detector-model", default=DEFAULT_DETECTOR_MODEL, help="人形检测模型路径")
     parser.add_argument("--dry-run", action="store_true", help="无硬件自检模式（验证 DB/配置/Web 启动后退出）")
-    return parser.parse_args(argv)
+    # 兼容 MaixCAM2 桌面启动器附加的空字符串或系统参数
+    args, _ = parser.parse_known_args(argv)
+    return args
 
 
 def main(argv: Optional[list[str]] = None) -> int:
