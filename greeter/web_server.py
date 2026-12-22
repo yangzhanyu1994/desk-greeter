@@ -2482,6 +2482,7 @@ class WebAppContext:
         presets_module: Any = None,
         config_sync_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         on_end_session: Optional[Callable[[str], None]] = None,
+        on_catalog_matched: Optional[Callable[[Dict[str, Any]], None]] = None,
         is_active_fn: Optional[Callable[[], bool]] = None,
         pending_sync_fn: Optional[Callable[[], bool]] = None,
         get_session_id_fn: Optional[Callable[[], Optional[int]]] = None,
@@ -2495,6 +2496,7 @@ class WebAppContext:
         self.presets_module = presets_module
         self.config_sync_fn = config_sync_fn
         self.on_end_session = on_end_session
+        self.on_catalog_matched = on_catalog_matched
         self.is_active_fn = is_active_fn or (lambda: False)
         self.pending_sync_fn = pending_sync_fn or (lambda: False)
         self.get_session_id_fn = get_session_id_fn or (lambda: None)
@@ -2541,6 +2543,7 @@ class WebAppContext:
                 "name": str(enriched.get("name") or ""),
                 "price": str(enriched.get("price") or ""),
                 "stock_status": str(enriched.get("stock_status") or ""),
+                "highlights": str(enriched.get("highlights") or "")[:80],
                 "image_path": str(enriched.get("image_path") or ""),
                 "image_url": str(enriched.get("image_url") or ""),
                 "matched_at": now_epoch,
@@ -3398,6 +3401,11 @@ def _make_handler_class(ctx: WebAppContext):
                     items = [ctx.attach_image_url(it) for it in raw_items]
                     if items:
                         ctx.set_last_matched_item(items[0])
+                        if callable(ctx.on_catalog_matched):
+                            try:
+                                ctx.on_catalog_matched(items[0])
+                            except Exception:
+                                pass
                     self._send_json(
                         HTTPStatus.OK,
                         {
@@ -3405,9 +3413,9 @@ def _make_handler_class(ctx: WebAppContext):
                             "query": query,
                             "count": len(items),
                             "items": items[:10],
-                            "note": "未找到的商品或价格为空的项目，请勿猜测，应引导扫码联系老板确认。"
+                            "note": "未找到对应商品。若是因为画面模糊、太远或太近没看清，请先语音提示顾客把商品拿近一点或放远一点再确认；若已看清仍查不到，请勿猜测价格，应引导扫码联系老板确认。"
                             if not items
-                            else "请严格按数据库价格与库存答复，并核对商品名称与外观特征（highlights）是否与当前镜头最新实物一致；若不符请换新外观词重查，禁止硬套第一条。",
+                            else "请严格按数据库价格与库存答复，并核对商品名称与外观特征（highlights）是否与当前镜头最新实物一致；若不符或没看清，请提示顾客拿近/放远一点并用新外观词重查，禁止硬套第一条。",
                         },
                     )
                     return

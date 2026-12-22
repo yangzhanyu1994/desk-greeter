@@ -85,6 +85,7 @@ class BoardViewState:
     matched_item_price: str = ""
     matched_item_image_path: str = ""
     matched_item_status: str = ""
+    matched_item_highlights: str = ""
     anim_phase: int = 0
     presence_progress: float = 0.0
 
@@ -386,9 +387,19 @@ class BoardUI:
             accent = teal
             accent_soft = teal
             pill_label = "接待中"
-            role_tag = "正在倾听"
-            hero_title = "我在听，请讲..."
-            default_sub = "正在为您唤醒 AI 接待员\n请直接说出您的问题"
+            if view.matched_item_name:
+                accent = gold
+                accent_soft = gold_bright
+                role_tag = "已识别商品"
+                hero_title = view.matched_item_name
+                price_part = view.matched_item_price or "请咨询店长"
+                status_part = f" · {view.matched_item_status}" if view.matched_item_status else ""
+                hl_part = f"\n{view.matched_item_highlights}" if view.matched_item_highlights else "\n请核对右侧入库商品信息"
+                default_sub = f"标价：{price_part}{status_part}{hl_part}"
+            else:
+                role_tag = "正在倾听"
+                hero_title = "我在听，请讲..."
+                default_sub = "请把商品对准镜头或直接问价\n若看不清会提示您拿近或放远"
         elif upper_mode == "HANDOFF_STANDBY":
             accent = muted
             accent_soft = muted

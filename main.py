@@ -259,6 +259,7 @@ class DeskGreeterApp:
         )
 
         self._stop_event = threading.Event()
+        self._light_lock = threading.Lock()
         self._active_session_id: Optional[int] = None
         self._auto_wake_enabled: bool = _parse_bool(settings.get("auto_wake_enabled"), True)
         self._last_active_tick_ui: float = 0.0
@@ -296,6 +297,7 @@ class DeskGreeterApp:
             presets_module=presets,
             config_sync_fn=self._handle_config_sync,
             on_end_session=self._handle_web_end_session,
+            on_catalog_matched=self._handle_catalog_matched,
             is_active_fn=lambda: self.guard.state in (
                 GuardState.HANDOFF_ACTIVE,
                 GuardState.ACTIVE,
@@ -384,7 +386,7 @@ class DeskGreeterApp:
         release_camera(cam, wait_seconds=0.0)
 
     def _on_active_tick(self, now: float) -> None:
-        """O5 会话期间每秒轻量刷新商品核对卡并检测触屏退出按钮。"""
+        """O5 会话期间实时刷新识别到的商品展示并检测触屏退出按钮。"""
         if self._ts is not None:
             try:
                 tx, ty, pressed = self._ts.read()
@@ -394,12 +396,12 @@ class DeskGreeterApp:
                     return
             except Exception:
                 pass
-        if now - self._last_active_tick_ui < 1.0:
+        if now - self._last_active_tick_ui < 0.25:
             return
         self._last_active_tick_ui = now
         try:
             getter = getattr(self.web_context, "get_last_matched_item", None)
-            matched = getter(max_age_sec=20.0) if callable(getter) else None
+            matched = getter(max_age_sec=60.0) if callable(getter) else None
             key = (
                 f"{matched.get('id')}|{matched.get('matched_at')}"
                 if isinstance(matched, dict)
@@ -408,9 +410,13 @@ class DeskGreeterApp:
             if key != self._last_active_matched_key:
                 self._last_active_matched_key = key
                 settings = _read_settings(self.storage)
-                self._ui.show(self._disp, self._build_view_state(settings))
-        except Exception:
-            pass
+                shown = self._ui.show(self._disp, self._build_view_state(settings))
+                if isinstance(matched, dict):
+                    self._log(
+                        f"屏幕已展示识别商品: {matched.get('name')} ({matched.get('price')}) shown={shown}"
+                    )
+        except Exception as exc:
+            self._log(f"刷新识别商品屏幕失败: {exc}")
 
     def _open_hardware(self) -> None:
         from maix import camera, display, nn, touchscreen  # type: ignore
@@ -446,7 +452,7 @@ class DeskGreeterApp:
         matched = None
         getter = getattr(self.web_context, "get_last_matched_item", None)
         if callable(getter):
-            matched = getter(max_age_sec=20.0)
+            matched = getter(max_age_sec=60.0)
         now_mono = time.monotonic()
         return BoardViewState(
             shop_name=settings.get("shop_name") or "Aqara智能家居门店",
@@ -463,6 +469,7 @@ class DeskGreeterApp:
             matched_item_price=str(matched.get("price", "")) if isinstance(matched, dict) else "",
             matched_item_image_path=str(matched.get("image_path", "")) if isinstance(matched, dict) else "",
             matched_item_status=str(matched.get("stock_status", "")) if isinstance(matched, dict) else "",
+            matched_item_highlights=str(matched.get("highlights", "")) if isinstance(matched, dict) else "",
             anim_phase=int(now_mono * 2) % 4,
             presence_progress=self.guard.detector.progress(now_mono),
         )
@@ -488,19 +495,37 @@ class DeskGreeterApp:
         self.web_server.start_background()
         self._log(f"Web 管理台已启动: http://{get_local_ip()}:{self.web_server.bound_port}/")
 
-    def _flash_welcome_light(self, duration_sec: float = 0.35) -> None:
-        """检测到顾客时控制板载补光灯亮一下，提示已唤醒开始接待。"""
+    def _flash_light(self, times: int = 1, on_sec: float = 0.35, off_sec: float = 0.12) -> None:
+        """线程安全地控制板载补光灯闪烁指定次数（唤醒闪 1 次，识别商品闪 2 次）。"""
         if not has_maix():
             return
-        try:
-            from maix.peripheral import light  # type: ignore
+        with self._light_lock:
+            try:
+                from maix.peripheral import light  # type: ignore
 
-            led = light.Light()
-            led.on()
-            time.sleep(max(0.1, float(duration_sec)))
-            led.off()
-        except Exception as exc:
-            self._log(f"补光灯闪烁跳过: {exc}")
+                led = light.Light()
+                count = max(1, int(times))
+                for idx in range(count):
+                    led.on()
+                    time.sleep(max(0.06, float(on_sec)))
+                    led.off()
+                    if idx < count - 1:
+                        time.sleep(max(0.06, float(off_sec)))
+            except Exception as exc:
+                self._log(f"补光灯闪烁跳过: {exc}")
+
+    def _flash_welcome_light(self, duration_sec: float = 0.35) -> None:
+        """检测到顾客时控制板载补光灯亮一下，提示已唤醒开始接待。"""
+        self._flash_light(times=1, on_sec=duration_sec)
+
+    def _handle_catalog_matched(self, item: dict[str, Any]) -> None:
+        """O5 识别并命中商品时：后台异步闪光灯闪烁两次，不阻塞 HTTP 工具返回。"""
+        threading.Thread(
+            target=self._flash_light,
+            kwargs={"times": 2, "on_sec": 0.14, "off_sec": 0.12},
+            name="item-matched-flash",
+            daemon=True,
+        ).start()
 
     def _ensure_welcome_wav(self, settings: dict[str, Any]) -> Optional[Path]:
         """用面壁 VoxCPM2 将当前欢迎语合成为本地缓存 WAV，避免每次唤醒重复请求。"""
