@@ -135,7 +135,7 @@ echo "部署目标: ${TARGET_HOST}:${APP_DIR}"
 COPYFILE_DISABLE=1 tar -C "${SCRIPT_DIR}" --exclude='*.db-wal' --exclude='*.db-shm' -czf - "${PACK_ITEMS[@]}" | ssh "${TARGET_HOST}" "
   set -e
   if command -v pkill >/dev/null 2>&1; then
-    pkill -TERM -f '${APP_DIR}/main.py' 2>/dev/null || true
+    pkill -TERM -f '${APP_DIR}/[m]ain.py' 2>/dev/null || true
     sleep 0.5
   fi
   mkdir -p '${APP_DIR}' '${APP_DIR}/data' '${APP_DIR}/greeter' '${APP_DIR}/tools'
