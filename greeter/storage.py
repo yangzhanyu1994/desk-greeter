@@ -29,6 +29,10 @@ _CATALOG_EDITABLE_FIELDS = (
     "enabled",
 )
 
+_SEARCH_STOP_WORDS = frozenset({
+    "aqara", "智能", "产品", "的", "多少钱", "价格", "呢", "这个", "这款", "那个", "一下", "啊", "呀", "吧"
+})
+
 # 防止 Excel/WPS 打开 CSV 时将公式前缀当做可执行表达式
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -455,9 +459,15 @@ class GreeterStorage:
             tokens: list[str] = []
             for tok in cleaned.split():
                 low = tok.lower()
+                # 过滤超高频品牌词与语气词，防止 OR 回退时误匹配全库
+                if low in _SEARCH_STOP_WORDS:
+                    continue
                 if low and low not in seen_tokens:
                     seen_tokens.add(low)
                     tokens.append(low)
+
+            if not tokens:
+                return []
 
             token_expr = (
                 "(LOWER(name) LIKE ? OR LOWER(aliases) LIKE ? "
@@ -507,15 +517,16 @@ class GreeterStorage:
                     score_params.extend([pattern, pattern, pattern, pattern])
 
                 score_expr = " + ".join(score_parts)
+                # 强制要求至少匹配到一个有效核心词，分数必须 > 0
                 rows = self._conn.execute(
                     f"""
                     SELECT *, ({score_expr}) AS _match_count
                     FROM catalog_items
-                    WHERE {base_clause} AND ({' OR '.join(or_clauses)})
+                    WHERE {base_clause} AND ({' OR '.join(or_clauses)}) AND ({score_expr}) > 0
                     ORDER BY _match_count DESC, id ASC
                     LIMIT ?
                     """,
-                    tuple(score_params + or_params + [safe_limit]),
+                    tuple(score_params + or_params + score_params + [safe_limit]),
                 ).fetchall()
                 results: list[dict[str, Any]] = []
                 for r in rows:

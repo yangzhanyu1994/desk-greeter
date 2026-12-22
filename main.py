@@ -540,7 +540,7 @@ class DeskGreeterApp:
             return None
 
     def _play_welcome_greeting(self, settings: dict[str, Any]) -> None:
-        """在启动 O5 前零延迟主动播报迎宾语，播完自动释放声卡供 O5 独占使用。"""
+        """在启动 O5 前零延迟主动播报迎宾语，后台异步播放不阻塞主线程。"""
         aplay_bin = shutil.which("aplay")
         if not aplay_bin:
             return
@@ -549,9 +549,9 @@ class DeskGreeterApp:
             return
         for args in ([aplay_bin, "-q", str(wav_path)], [aplay_bin, "-q", "-D", "plughw:0,1", str(wav_path)]):
             try:
-                proc = subprocess.run(args, capture_output=True, timeout=12)
-                if proc.returncode == 0:
-                    return
+                # 改用 Popen 异步播放，避免阻塞主线程导致 O5 延迟拉起
+                subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
             except Exception:
                 continue
 
