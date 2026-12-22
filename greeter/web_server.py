@@ -3380,8 +3380,24 @@ def _make_handler_class(ctx: WebAppContext):
                     query = str(body.get("query") or "").strip()
                     if query:
                         raw_items = ctx.storage.search_catalog(query, limit=10)
+                        model_tokens = [
+                            m.lower()
+                            for m in re.findall(r"\b(?:[a-zA-Z]+\d+[a-zA-Z0-9]*|\d+[a-zA-Z]+[a-zA-Z0-9]*)\b", query)
+                        ]
                         if not raw_items or len(query.split()) > 1:
                             speech_hits = _search_catalog_from_speech(ctx.storage, query, limit=10)
+                            if model_tokens:
+                                speech_hits = [
+                                    it
+                                    for it in speech_hits
+                                    if any(
+                                        mt
+                                        in " ".join(
+                                            str(it.get(k) or "") for k in ("name", "aliases", "category", "highlights")
+                                        ).lower()
+                                        for mt in model_tokens
+                                    )
+                                ]
                             if speech_hits:
                                 seen_ids = set()
                                 merged_hits: List[Dict[str, Any]] = []

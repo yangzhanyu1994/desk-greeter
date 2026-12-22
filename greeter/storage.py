@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import sqlite3
 import threading
 from datetime import datetime
@@ -32,6 +33,9 @@ _CATALOG_EDITABLE_FIELDS = (
 _SEARCH_STOP_WORDS = frozenset({
     "aqara", "智能", "产品", "的", "多少钱", "价格", "呢", "这个", "这款", "那个", "一下", "啊", "呀", "吧"
 })
+
+# 明确型号词正则（如 H1/H2/V1/FP2/M200/T1/C3），命中时 OR 回退不得丢弃型号词乱匹配其他型号
+_MODEL_TOKEN_RE = re.compile(r"^(?:[a-z]+\d+[a-z0-9]*|\d+[a-z]+[a-z0-9]*)$", re.IGNORECASE)
 
 # 防止 Excel/WPS 打开 CSV 时将公式前缀当做可执行表达式
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -517,16 +521,28 @@ class GreeterStorage:
                     score_params.extend([pattern, pattern, pattern, pattern])
 
                 score_expr = " + ".join(score_parts)
+                # 若查询包含明确型号词（如 H2 / FP2 / V1 / M200），OR 回退必须至少命中其中一个型号词，
+                # 防止查 "传感器 H2" 时仅凭泛词 "传感器" 误返回 "人体存在传感器 FP1"
+                model_tokens = [tok for tok in tokens if _MODEL_TOKEN_RE.match(tok)]
+                model_clause = ""
+                model_params: list[Any] = []
+                if model_tokens:
+                    m_parts = [token_expr for _ in model_tokens]
+                    for mtok in model_tokens:
+                        mpat = f"%{mtok}%"
+                        model_params.extend([mpat, mpat, mpat, mpat])
+                    model_clause = f" AND ({' OR '.join(m_parts)})"
+
                 # 强制要求至少匹配到一个有效核心词，分数必须 > 0
                 rows = self._conn.execute(
                     f"""
                     SELECT *, ({score_expr}) AS _match_count
                     FROM catalog_items
-                    WHERE {base_clause} AND ({' OR '.join(or_clauses)}) AND ({score_expr}) > 0
+                    WHERE {base_clause} AND ({' OR '.join(or_clauses)}) AND ({score_expr}) > 0{model_clause}
                     ORDER BY _match_count DESC, id ASC
                     LIMIT ?
                     """,
-                    tuple(score_params + or_params + score_params + [safe_limit]),
+                    tuple(score_params + or_params + score_params + model_params + [safe_limit]),
                 ).fetchall()
                 results: list[dict[str, Any]] = []
                 for r in rows:
