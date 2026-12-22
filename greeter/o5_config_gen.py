@@ -170,6 +170,12 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
             "4. 严禁编造营业时间、活动规则、售后承诺或医疗/法律建议。"
         ),
         (
+            "【实时看物与换物重查铁律（极其重要）】\n"
+            "1. 每当顾客举起新物品、更换手中商品，或说“再看看 / 不是这个 / 换一个”时，必须彻底忘掉刚才聊过的旧商品，重新客观观察此时此刻最新一帧摄像头画面中的实物（外形、颜色、材质、接口、文字/Logo）；\n"
+            "2. 调用 lookup_catalog 时，严禁把上一轮已经讨论或被否定的旧商品名重新填进 query，必须填当前最新画面中看到的核心品类词或 2 到 3 个具体外观词（如“磁吸 支架”“妙控旋钮 V1”“人体传感器 FP2”），不要填“智能开关 面板 控制器”这类空泛大词；\n"
+            "3. 拿到工具结果后，必须核对返回商品的名称与外观特征（highlights）是否与当前手里实物相符；若明显不符，严禁硬套第一条，应如实描述当前看到的实物外观并请顾客告知型号或扫码联系老板核实。"
+        ),
+        (
             "【接待与结束流程】\n"
             "- 当访客表达采购意向、预约、大单询价或需要人工介入时，礼貌采集姓名/联系方式/需求并调用 save_lead；\n"
             "- 遇到紧急求助或访客明确要求找老板时，调用 notify_owner；\n"
@@ -200,7 +206,7 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "商品名称、别名、分类或需求关键词，例如：拿铁、保温杯",
+                        "description": "当前画面最新看到的实物核心品名、型号或 2-3 个具体外观词（如：磁吸 支架、妙控旋钮 V1、窗帘电机）。顾客换新物品时严禁重复上一轮旧商品名。",
                     }
                 },
                 "required": ["query"],
@@ -337,7 +343,7 @@ def build_o5_config(
     fg["taskPrompt"] = render_task_prompt(cfg_settings)
     merged["foreground"] = fg
 
-    # 注入 audio.outputVolume
+    # 注入 audio.outputVolume 与更清晰的视频采样参数（便于看清实物外观与型号文字）
     audio = merged.get("audio")
     if not isinstance(audio, dict):
         audio = {}
@@ -345,6 +351,13 @@ def build_o5_config(
         cfg_settings.get("output_volume", audio.get("outputVolume", DEFAULT_OUTPUT_VOLUME))
     )
     merged["audio"] = audio
+
+    video = merged.get("video")
+    if isinstance(video, dict):
+        video["width"] = max(int(video.get("width") or 0), 640)
+        video["height"] = max(int(video.get("height") or 0), 480)
+        video["jpegQuality"] = max(int(video.get("jpegQuality") or 0), 75)
+        merged["video"] = video
 
     # 注入 tools.custom.http 并按开关安全注入 AgentHand Streamable HTTP MCP
     tools = merged.get("tools")

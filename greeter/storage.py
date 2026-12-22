@@ -489,7 +489,7 @@ class GreeterStorage:
                 tuple(and_params + order_params),
             ).fetchall()
 
-            # 多关键词 AND 无命中时回退 OR，缓解中文口语修饰词导致漏召回
+            # 多关键词 AND 无命中时回退 OR，按名称/别名加权与命中词数排序（避免最新修改项凭泛词霸榜）
             if not rows and len(tokens) > 1:
                 or_clauses: list[str] = []
                 or_params: list[Any] = []
@@ -499,7 +499,11 @@ class GreeterStorage:
                     pattern = f"%{tok}%"
                     or_clauses.append(token_expr)
                     or_params.extend([pattern, pattern, pattern, pattern])
-                    score_parts.append(f"CASE WHEN {token_expr} THEN 1 ELSE 0 END")
+                    score_parts.append(
+                        "(CASE WHEN LOWER(name) LIKE ? THEN 3 "
+                        "WHEN LOWER(aliases) LIKE ? THEN 2 "
+                        "WHEN LOWER(category) LIKE ? OR LOWER(highlights) LIKE ? THEN 1 ELSE 0 END)"
+                    )
                     score_params.extend([pattern, pattern, pattern, pattern])
 
                 score_expr = " + ".join(score_parts)
@@ -508,7 +512,7 @@ class GreeterStorage:
                     SELECT *, ({score_expr}) AS _match_count
                     FROM catalog_items
                     WHERE {base_clause} AND ({' OR '.join(or_clauses)})
-                    ORDER BY _match_count DESC, updated_at DESC, id ASC
+                    ORDER BY _match_count DESC, id ASC
                     LIMIT ?
                     """,
                     tuple(score_params + or_params + [safe_limit]),

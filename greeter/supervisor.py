@@ -45,6 +45,24 @@ AUTH_ERROR_KEYWORDS = (
     "authentication failed",
 )
 
+HEARTBEAT_LOG_MARKERS = (
+    "hwref: stats",
+    "[perf]",
+    "[timing]",
+)
+
+
+def _has_non_heartbeat_activity(text: str) -> bool:
+    """判断日志增量是否包含除周期性心跳统计外的真实对话/工具活动。"""
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if any(marker in stripped for marker in HEARTBEAT_LOG_MARKERS):
+            continue
+        return True
+    return False
+
 
 @dataclass
 class O5SupervisorConfig:
@@ -312,8 +330,8 @@ class O5Supervisor:
         if self._log_last_size is None or stat.st_size != self._log_last_size:
             changed = True
 
-        # 处理日志被截断/轮转的情况
-        if stat.st_size < self._log_offset:
+        # 处理日志被截断/覆盖写的情况
+        if stat.st_size < self._log_offset or (changed and stat.st_size == self._log_offset and stat.st_size > 0):
             self._log_offset = 0
 
         new_text = ""
@@ -337,7 +355,12 @@ class O5Supervisor:
         self._log_last_mtime = stat.st_mtime
         self._log_last_size = stat.st_size
 
-        if changed or new_text.strip():
+        # 仅当日志出现非心跳真实事件（或文件变动但无法读取内容时）才刷新活动时间戳，
+        # 避免 o5-harness-rs 每 5 秒心跳统计让 35 秒静音自动退待机失效
+        if new_text:
+            if _has_non_heartbeat_activity(new_text):
+                self._last_activity_mono = now
+        elif changed and stat.st_size == 0:
             self._last_activity_mono = now
 
         if new_text:

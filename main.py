@@ -16,16 +16,19 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import hashlib
 from pathlib import Path
 import os
+import shutil
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
 from typing import Any, Optional
 
-from greeter import o5_config_gen, presets
+from greeter import o5_config_gen, ocr_importer, presets
 from greeter.board_ui import BoardUI, BoardViewState, has_maix, hit_test
 from greeter.guard_logic import GuardConfig, GuardState, GuardStateMachine, compute_box_ratio
 from greeter.notifier import Notifier
@@ -485,8 +488,77 @@ class DeskGreeterApp:
         self.web_server.start_background()
         self._log(f"Web 管理台已启动: http://{get_local_ip()}:{self.web_server.bound_port}/")
 
+    def _flash_welcome_light(self, duration_sec: float = 0.35) -> None:
+        """检测到顾客时控制板载补光灯亮一下，提示已唤醒开始接待。"""
+        if not has_maix():
+            return
+        try:
+            from maix.peripheral import light  # type: ignore
+
+            led = light.Light()
+            led.on()
+            time.sleep(max(0.1, float(duration_sec)))
+            led.off()
+        except Exception as exc:
+            self._log(f"补光灯闪烁跳过: {exc}")
+
+    def _ensure_welcome_wav(self, settings: dict[str, Any]) -> Optional[Path]:
+        """用面壁 VoxCPM2 将当前欢迎语合成为本地缓存 WAV，避免每次唤醒重复请求。"""
+        welcome = str(
+            settings.get("welcome_msg")
+            or settings.get("welcome_message")
+            or "您好，我是Aqara智能售货员，请问您有什么想要的可以拿过来问我哦"
+        ).strip()
+        if not welcome:
+            return None
+        digest = hashlib.sha256(welcome.encode("utf-8")).hexdigest()[:12]
+        cache_path = self.data_dir / f"welcome_{digest}.wav"
+        if cache_path.is_file() and cache_path.stat().st_size > 44:
+            return cache_path
+
+        api_key = str(settings.get("ocr_api_key") or os.environ.get("MODELBEST_API_KEY") or "").strip()
+        base_url = str(settings.get("ocr_base_url") or os.environ.get("MODELBEST_BASE_URL") or "").strip() or None
+        if not api_key:
+            return None
+        res = ocr_importer.synthesize_speech_wav(
+            text=welcome,
+            api_key=api_key,
+            base_url=base_url,
+        )
+        if not res.get("ok") or not res.get("audio_bytes"):
+            self._log(f"欢迎语 VoxCPM2 预合成跳过: {res.get('error')}")
+            return None
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache_path.with_suffix(".wav.tmp")
+            tmp.write_bytes(res["audio_bytes"])
+            os.replace(tmp, cache_path)
+            self._log(f"已缓存 VoxCPM2 迎宾语音: {cache_path.name} ({len(res['audio_bytes'])} bytes)")
+            return cache_path
+        except OSError as exc:
+            self._log(f"保存迎宾语音缓存失败: {exc}")
+            return None
+
+    def _play_welcome_greeting(self, settings: dict[str, Any]) -> None:
+        """在启动 O5 前零延迟主动播报迎宾语，播完自动释放声卡供 O5 独占使用。"""
+        aplay_bin = shutil.which("aplay")
+        if not aplay_bin:
+            return
+        wav_path = self._ensure_welcome_wav(settings)
+        if wav_path is None or not wav_path.is_file():
+            return
+        for args in ([aplay_bin, "-q", str(wav_path)], [aplay_bin, "-q", "-D", "plughw:0,1", str(wav_path)]):
+            try:
+                proc = subprocess.run(args, capture_output=True, timeout=12)
+                if proc.returncode == 0:
+                    return
+            except Exception:
+                continue
+
     def _run_o5_session(self, trigger_type: str, settings: dict[str, Any]) -> None:
         self._ui.show(self._disp, self._build_view_state(settings))
+        self._flash_welcome_light(0.35)
+        self._play_welcome_greeting(settings)
         try:
             sess = self.storage.create_session(trigger_type=trigger_type)
             self._active_session_id = int(sess["id"])
@@ -542,6 +614,12 @@ class DeskGreeterApp:
                 self._log(f"警告: 启动同步 o5_config.json 失败: {exc}")
 
             self._open_hardware()
+            threading.Thread(
+                target=self._ensure_welcome_wav,
+                args=(dict(settings),),
+                name="welcome-tts-prewarm",
+                daemon=True,
+            ).start()
             last_ui_refresh = 0.0
             last_settings_refresh = time.monotonic()
             was_pressed = False

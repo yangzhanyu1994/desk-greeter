@@ -1027,11 +1027,21 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="field">
         <label for="notifyChannel">默认主通知通道</label>
         <select id="notifyChannel">
+          <option value="pushplus">个人微信（PushPlus）</option>
+          <option value="serverchan">个人微信（Server酱）</option>
           <option value="feishu">飞书机器人</option>
           <option value="wecom">企业微信机器人</option>
           <option value="dingtalk">钉钉机器人</option>
           <option value="webhook">通用 HTTP Webhook</option>
         </select>
+      </div>
+      <div class="field">
+        <label for="pushplusUrl">PushPlus Token（或完整推送 URL，微信扫码获取）</label>
+        <input id="pushplusUrl" type="text" placeholder="直接粘贴 32 位 Token 或 https://www.pushplus.plus/send?token=...">
+      </div>
+      <div class="field">
+        <label for="serverchanUrl">Server酱 SendKey（或完整推送 URL）</label>
+        <input id="serverchanUrl" type="text" placeholder="直接粘贴 SCT... 或 https://sctapi.ftqq.com/SCT....send">
       </div>
       <div class="field">
         <label for="feishuUrl">飞书 Webhook URL</label>
@@ -1209,6 +1219,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     $('faqText').value = s.faq || '';
 
     $('notifyChannel').value = s.notify_channel || 'feishu';
+    $('pushplusUrl').value = s.pushplus_webhook || s.pushplus_webhook_url || '';
+    $('serverchanUrl').value = s.serverchan_webhook || s.serverchan_webhook_url || '';
     $('feishuUrl').value = s.feishu_webhook || s.feishu_webhook_url || '';
     $('wecomUrl').value = s.wecom_webhook || s.wecom_webhook_url || '';
     $('dingtalkUrl').value = s.dingtalk_webhook || s.dingtalk_webhook_url || '';
@@ -1442,10 +1454,14 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       wifi_password: $('wifiPassword').value.trim(),
       faq: $('faqText').value.trim(),
       notify_channel: $('notifyChannel').value,
+      pushplus_webhook_url: $('pushplusUrl').value.trim(),
+      serverchan_webhook_url: $('serverchanUrl').value.trim(),
       feishu_webhook_url: $('feishuUrl').value.trim(),
       wecom_webhook_url: $('wecomUrl').value.trim(),
       dingtalk_webhook_url: $('dingtalkUrl').value.trim(),
       webhook_webhook_url: $('genericWebhookUrl').value.trim(),
+      pushplus_webhook: $('pushplusUrl').value.trim(),
+      serverchan_webhook: $('serverchanUrl').value.trim(),
       feishu_webhook: $('feishuUrl').value.trim(),
       wecom_webhook: $('wecomUrl').value.trim(),
       dingtalk_webhook: $('dingtalkUrl').value.trim(),
@@ -1745,6 +1761,9 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 
     var simHistory = [];
     var simCurrentAudioUrl = null;
+    var simSpeakSeq = 0;
+    var simAckText = '稍等，我看到了，我帮您查一下。';
+    var simAckAudioBlob = null;
     var simSilentWav = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
     function unlockSimAudio() {
@@ -1768,10 +1787,37 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       } catch (e) {}
     }
 
-    function speakSimText(text, btnEl) {
+    function playSimAudioBlob(blob, seq, btnEl) {
+      if (seq !== simSpeakSeq) return;
+      if (window.speechSynthesis) {
+        try { window.speechSynthesis.cancel(); } catch (e) {}
+      }
+      var audioEl = $('simVoiceAudio');
+      if (simCurrentAudioUrl) {
+        URL.revokeObjectURL(simCurrentAudioUrl);
+      }
+      simCurrentAudioUrl = URL.createObjectURL(blob);
+      if (audioEl) {
+        audioEl.src = simCurrentAudioUrl;
+        var p = audioEl.play();
+        if (p && p.catch) {
+          p.catch(function() {
+            if (btnEl) showToast('语音已就绪，点击气泡下「重播语音」播放', 'ok');
+          });
+        }
+      }
+      if (btnEl) btnEl.textContent = '重播语音';
+    }
+
+    function speakSimText(text, btnEl, opts) {
       var clean = String(text || '').trim();
       if (!clean) return;
-      var audioEl = $('simVoiceAudio');
+      var seq = ++simSpeakSeq;
+      var cacheAck = !!(opts && opts.cacheAck);
+      if (cacheAck && simAckAudioBlob) {
+        playSimAudioBlob(simAckAudioBlob, seq, btnEl);
+        return;
+      }
       if (btnEl) {
         btnEl.disabled = true;
         btnEl.textContent = '合成语音中...';
@@ -1788,21 +1834,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         }
         return r.blob();
       }).then(function(blob) {
-        if (simCurrentAudioUrl) {
-          URL.revokeObjectURL(simCurrentAudioUrl);
-        }
-        simCurrentAudioUrl = URL.createObjectURL(blob);
-        if (audioEl) {
-          audioEl.src = simCurrentAudioUrl;
-          var p = audioEl.play();
-          if (p && p.catch) {
-            p.catch(function() {
-              showToast('语音已就绪，点击气泡下「重播语音」播放', 'ok');
-            });
-          }
-        }
-        if (btnEl) btnEl.textContent = '重播语音';
+        if (cacheAck) simAckAudioBlob = blob;
+        playSimAudioBlob(blob, seq, btnEl);
       }).catch(function() {
+        if (seq !== simSpeakSeq) return;
         fallbackBrowserSpeak(clean);
         if (btnEl) btnEl.textContent = '本地朗读';
       }).finally(function() {
@@ -1888,6 +1923,9 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         noteEl.value = '';
         if (fileEl) fileEl.value = '';
         if ($('simAskPreview')) $('simAskPreview').textContent = '未附加商品图';
+        if (dataUrl && $('simAutoSpeak') && $('simAutoSpeak').checked) {
+          speakSimText(simAckText, null, { cacheAck: true });
+        }
         return apiJson('/api/sim/chat', {
           method: 'POST',
           body: JSON.stringify({
@@ -2144,6 +2182,45 @@ def _split_visual_terms(text: Any) -> List[str]:
     return terms
 
 
+def _extract_visual_subtokens(terms: List[str], *, exclude_generic: bool = True) -> List[str]:
+    """从视觉短语中提取去重的 2 字中文词块及英文数字型号（如 L型/FP2），用于近义兜底匹配。"""
+    seen = set()
+    tokens: List[str] = []
+    for raw in terms:
+        for seg in re.findall(r"[A-Za-z0-9]+[\u4e00-\u9fff]?|[\u4e00-\u9fff]+", str(raw or "")):
+            if re.fullmatch(r"[\u4e00-\u9fff]+", seg):
+                if len(seg) < 2:
+                    continue
+                parts = [seg[i : i + 2] for i in range(len(seg) - 1)]
+            else:
+                if len(seg) < 2:
+                    continue
+                parts = [seg]
+            for part in parts:
+                low = part.lower()
+                if exclude_generic and part in _GENERIC_VISUAL_TERMS:
+                    continue
+                if low not in seen:
+                    seen.add(low)
+                    tokens.append(part)
+    return tokens
+
+
+def _count_non_overlapping_hits(tokens: List[str], haystack: str) -> int:
+    """统计命中词块数（对连续中文 2-gram 去重相邻重叠，避免同一短词重复计分）。"""
+    hits = 0
+    prev_end = -1
+    for tok in tokens:
+        pos = haystack.find(tok.lower())
+        if pos < 0:
+            continue
+        if pos < prev_end:
+            continue
+        hits += 1
+        prev_end = pos + len(tok)
+    return hits
+
+
 def _match_catalog_from_vision(
     storage: Any,
     recognized: Dict[str, Any],
@@ -2201,6 +2278,27 @@ def _match_catalog_from_vision(
             if overlap >= 2:
                 _add_hits([item], weight=overlap * 3)
 
+    # 第四轮：视觉模型常见近义改写（如“手机无线充电器支架”对应库内“磁吸手机支架”），
+    # 拆出非泛词 2 字子词与外观词块做综合重合评分，并设双门槛防止泛词误命中。
+    if not scored and strong_terms and hasattr(storage, "list_catalog_items"):
+        name_subtokens = _extract_visual_subtokens(strong_terms, exclude_generic=True)
+        hl_subtokens = _extract_visual_subtokens(specific_highlights, exclude_generic=False)
+        if name_subtokens:
+            for item in storage.list_catalog_items(enabled_only=True):
+                name_alias = " ".join(
+                    str(item.get(k) or "") for k in ("name", "aliases")
+                ).lower()
+                full_haystack = " ".join(
+                    str(item.get(k) or "") for k in ("name", "aliases", "category", "highlights")
+                ).lower()
+                name_hits = _count_non_overlapping_hits(name_subtokens, name_alias)
+                if name_hits == 0:
+                    continue
+                hl_hits = sum(1 for tok in hl_subtokens if tok.lower() in full_haystack)
+                if name_hits >= 2 or (name_hits >= 1 and hl_hits >= 2):
+                    item_id = int(item.get("id") or 0)
+                    scored[item_id] = (name_hits * 6 + hl_hits * 2, item)
+
     # 对候选池叠加外观词重合分，保证最匹配的外观排第 1
     if scored and highlight_terms:
         for item_id, (base_score, item) in list(scored.items()):
@@ -2216,10 +2314,14 @@ def _match_catalog_from_vision(
 
 def _build_simulated_reply(recognized: Dict[str, Any], items: List[Dict[str, Any]]) -> str:
     """按门店数据库真实记录合成模拟接待员口播，严禁使用视觉模型猜测价格。"""
+    rec_name = str(recognized.get("name") or "").strip()
     if not items:
-        rec_name = str(recognized.get("name") or "").strip()
         prefix = f"画面看起来像「{rec_name}」，但" if rec_name else ""
         return f"{prefix}门店商品库中暂未查到对应记录，为避免报错价，您可以扫码联系老板为您核实。"
+
+    if ocr_importer.is_ambiguous_visual_match("", rec_name, items):
+        label = rec_name or "这类商品"
+        return f"我们库里有几种不同类型的相似{label}，您方便看一下具体型号告诉我，我帮您查吗？"
 
     top = items[0]
     name = str(top.get("name") or "该商品").strip()
@@ -2245,15 +2347,28 @@ def _build_simulated_reply(recognized: Dict[str, Any], items: List[Dict[str, Any
 
 _SPEECH_STOP_PATTERNS = re.compile(
     r"(请问|我想问|问一下|给我看一下|帮我查一下|帮我查|帮我看|看一下|介绍一下|推荐一下|推荐|"
-    r"有没有|有哪几种|有哪些|哪种|哪个|什么价格|什么价|多少钱|怎么卖|卖多少|售价|价格|"
+    r"有没有|有哪几种|有几种|哪几种|有几款|哪几款|有哪些型号|有哪些|几种|几款|选哪款|哪一款|哪款|哪种|哪个|"
+    r"什么型号|什么价格|什么价|多少钱|怎么卖|卖多少|售价|价格|都有啥|有啥|"
     r"还有货吗|有货吗|还有吗|在售吗|可以选|可以吗|如果我装|如果装|我要装|想买|想要|"
     r"的话|这个|这款|那个|这款产品|你们店|你们|店里|门店|一下|款式|吗|呢|呀|啊|吧)"
 )
 
 _SHOP_INFO_ONLY_WORDS = ("营业", "开门", "关门", "下班", "几点", "地址", "在哪", "wifi", "wi-fi", "无线网", "密码")
 
+_ACCESSORY_QUERY_WORDS = ("配件", "轨道", "导轨", "传动箱", "遥控器", "适配器", "支架")
+_ACCESSORY_NAME_SUFFIXES = ("轨道", "导轨", "传动箱", "遥控器", "适配器")
 
-def _search_catalog_from_speech(storage: Any, message: str, limit: int = 8) -> List[Dict[str, Any]]:
+
+def _is_accessory_catalog_item(item: Dict[str, Any]) -> bool:
+    """判断商品是否为轨道/传动箱/配件类辅件，避免顾客问主体设备时混入干扰项。"""
+    cat = str(item.get("category") or "").strip()
+    name = str(item.get("name") or "").strip()
+    if cat == "配件" or "配件" in name:
+        return True
+    return any(name.endswith(suf) for suf in _ACCESSORY_NAME_SUFFIXES)
+
+
+def _search_catalog_from_speech(storage: Any, message: str, limit: int = 12) -> List[Dict[str, Any]]:
     """从顾客自然口语中清洗问句套话并检索商品库，优先精确型号与品类词。"""
     text = str(message or "").strip()
     if not text:
@@ -2284,7 +2399,7 @@ def _search_catalog_from_speech(storage: Any, message: str, limit: int = 8) -> L
                 seen.add(low)
                 tokens.append(tok)
 
-    # 若单个较长中文短语直接查无果，再按常见商品词尾（电机/旋钮/开关/支架/灯/锁/传感器/窗帘/网关）做细拆
+    fetch_limit = max(limit * 3, 30)
     scored: Dict[int, Tuple[int, Dict[str, Any]]] = {}
 
     def _add(hits: List[Dict[str, Any]], weight: int) -> None:
@@ -2296,34 +2411,46 @@ def _search_catalog_from_speech(storage: Any, message: str, limit: int = 8) -> L
 
     combo = " ".join(tokens[:6])
     if combo:
-        hits = storage.search_catalog(combo, limit=limit)
+        hits = storage.search_catalog(combo, limit=fetch_limit)
         if hits:
             _add(hits, weight=8)
 
     for tok in tokens[:6]:
         if tok in _GENERIC_VISUAL_TERMS:
             continue
-        hits = storage.search_catalog(tok, limit=limit)
+        hits = storage.search_catalog(tok, limit=fetch_limit)
         if hits:
             _add(hits, weight=6 if re.search(r"[A-Za-z0-9]", tok) else 4)
 
-    # 补充：如“电动窗帘 电机”这类词在库里常写作“窗帘电机”
-    if len(tokens) >= 2 and not scored:
-        for kw in ("窗帘电机", "窗帘", "电机", "旋钮", "开关", "传感器", "门锁", "网关", "筒射灯", "支架"):
+    # 补充：如“电动窗帘电机”/“开合帘电机”在库里常写作“窗帘电机”或“电机”
+    if not scored:
+        for kw in ("窗帘电机", "管状电机", "吸顶灯", "筒射灯", "窗帘", "电机", "旋钮", "开关", "传感器", "门锁", "网关", "支架"):
             if kw in text:
-                hits = storage.search_catalog(kw, limit=limit)
+                hits = storage.search_catalog(kw, limit=fetch_limit)
                 if hits:
                     _add(hits, weight=5)
+                    break
 
-    # 按命中词个数再加权，确保同时包含多个核心词的商品排最前
+    # 按命中词个数与品类精确匹配加权，确保主体品类排最前
     if scored and tokens:
+        token_lows = [t.lower() for t in tokens[:6]]
         for iid, (base_score, it) in list(scored.items()):
+            cat_low = str(it.get("category") or "").strip().lower()
             hay = " ".join(str(it.get(k) or "") for k in ("name", "aliases", "category", "highlights")).lower()
-            overlap = sum(1 for t in tokens[:6] if t.lower() in hay)
-            scored[iid] = (base_score + overlap * 4, it)
+            overlap = sum(1 for t in token_lows if t in hay)
+            cat_bonus = 6 if (cat_low and any(t == cat_low or cat_low in t for t in token_lows)) else 0
+            scored[iid] = (base_score + overlap * 4 + cat_bonus, it)
 
     ranked = sorted(scored.values(), key=lambda p: (-p[0], int(p[1].get("id") or 0)))
-    return [p[1] for p in ranked[:limit]]
+    results = [p[1] for p in ranked]
+
+    # 顾客未主动问配件/轨道/传动箱时，若已有主体商品则过滤配件类，避免把配件混进主体清单
+    if results and not any(w in text for w in _ACCESSORY_QUERY_WORDS):
+        main_items = [it for it in results if not _is_accessory_catalog_item(it)]
+        if main_items:
+            results = main_items
+
+    return results[:limit]
 
 
 def _is_loopback_client(client_address: Any) -> bool:
@@ -2548,10 +2675,14 @@ class WebAppContext:
             "faq",
             "notify_channel",
             "notify_webhook_url",
+            "pushplus_webhook_url",
+            "serverchan_webhook_url",
             "feishu_webhook_url",
             "wecom_webhook_url",
             "dingtalk_webhook_url",
             "webhook_webhook_url",
+            "pushplus_webhook",
+            "serverchan_webhook",
             "feishu_webhook",
             "wecom_webhook",
             "dingtalk_webhook",
@@ -2731,7 +2862,10 @@ def _make_handler_class(ctx: WebAppContext):
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(payload)
+            try:
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def _send_json(self, status: int, data: Dict[str, Any]) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
@@ -3133,7 +3267,7 @@ def _make_handler_class(ctx: WebAppContext):
                         matched_raw, _ = _match_catalog_from_vision(ctx.storage, rec, limit=5)
 
                     if message and not matched_raw:
-                        matched_raw = _search_catalog_from_speech(ctx.storage, message, limit=8)
+                        matched_raw = _search_catalog_from_speech(ctx.storage, message, limit=12)
 
                     items = [ctx.attach_image_url(it) for it in matched_raw]
                     if items:
@@ -3241,7 +3375,26 @@ def _make_handler_class(ctx: WebAppContext):
                 if path == "/api/tools/lookup_catalog":
                     body = self._read_json()
                     query = str(body.get("query") or "").strip()
-                    raw_items = ctx.storage.search_catalog(query) if query else ctx.list_catalog()
+                    if query:
+                        raw_items = ctx.storage.search_catalog(query, limit=10)
+                        if not raw_items or len(query.split()) > 1:
+                            speech_hits = _search_catalog_from_speech(ctx.storage, query, limit=10)
+                            if speech_hits:
+                                seen_ids = set()
+                                merged_hits: List[Dict[str, Any]] = []
+                                for it in (speech_hits if len(query.split()) > 1 else raw_items + speech_hits):
+                                    iid = int(it.get("id") or 0)
+                                    if iid not in seen_ids:
+                                        seen_ids.add(iid)
+                                        merged_hits.append(it)
+                                for it in raw_items:
+                                    iid = int(it.get("id") or 0)
+                                    if iid not in seen_ids:
+                                        seen_ids.add(iid)
+                                        merged_hits.append(it)
+                                raw_items = merged_hits[:10]
+                    else:
+                        raw_items = ctx.list_catalog()
                     items = [ctx.attach_image_url(it) for it in raw_items]
                     if items:
                         ctx.set_last_matched_item(items[0])
@@ -3254,7 +3407,7 @@ def _make_handler_class(ctx: WebAppContext):
                             "items": items[:10],
                             "note": "未找到的商品或价格为空的项目，请勿猜测，应引导扫码联系老板确认。"
                             if not items
-                            else "请严格按以上数据库价格与库存答复，禁止臆造。",
+                            else "请严格按数据库价格与库存答复，并核对商品名称与外观特征（highlights）是否与当前镜头最新实物一致；若不符请换新外观词重查，禁止硬套第一条。",
                         },
                     )
                     return
