@@ -1,32 +1,50 @@
 """DeskGreeter 多通道老板通知模块。
 
-支持飞书 (feishu)、企业微信 (wecom)、钉钉 (dingtalk) 与通用 HTTP Webhook (webhook)。
-内置 60 秒同类事件防刷屏限流，并对所有日志/报错中的 Webhook URL 做脱敏处理。
+支持飞书 (feishu)、企业微信 (wecom)、钉钉 (dingtalk)、PushPlus 微信推送 (pushplus)、
+Server酱微信推送 (serverchan) 与通用 HTTP Webhook (webhook)。
+内置 60 秒同类事件防刷屏限流，并对所有日志/报错中的 Webhook URL 与令牌做脱敏处理。
 """
 
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
-SUPPORTED_CHANNELS = ("feishu", "wecom", "dingtalk", "webhook")
+SUPPORTED_CHANNELS = (
+    "feishu",
+    "wecom",
+    "dingtalk",
+    "pushplus",
+    "serverchan",
+    "webhook",
+    "agenthand",
+)
+PUSHPLUS_ENDPOINT = "https://www.pushplus.plus/send"
+SERVERCHAN_URL_TEMPLATE = "https://sctapi.ftqq.com/{key}.send"
+DEFAULT_AGENTHAND_AUTH_PATH = Path(__file__).resolve().parent.parent / "data" / "agenthand_auth.json"
 DEFAULT_COOLDOWN_SECONDS = 60.0
 DEFAULT_TIMEOUT_SECONDS = 8.0
 
 HttpSender = Callable[[str, dict[str, Any], float], tuple[int, str]]
+AuthHttpSender = Callable[[str, bytes, dict[str, str], float], tuple[int, str]]
 
 
 def mask_webhook_url(url: str) -> str:
-    """脱敏 Webhook URL，绝不在返回值或报错中泄露完整密钥/令牌。"""
+    """脱敏 Webhook URL 或推送令牌，绝不在返回值或报错中泄露完整密钥/令牌。"""
     raw = (url or "").strip()
     if not raw:
         return "<empty>"
+    if "://" not in raw:
+        tail = raw[-4:] if len(raw) >= 8 else ""
+        return f"<token:***{tail}>"
     try:
         parsed = urllib.parse.urlsplit(raw)
         if not parsed.scheme or not parsed.netloc:
@@ -70,6 +88,37 @@ def _default_http_sender(
         return int(status), raw_text
 
 
+def _default_auth_http_sender(
+    url: str,
+    body: bytes,
+    headers: dict[str, str],
+    timeout_seconds: float,
+) -> tuple[int, str]:
+    """使用标准库 urllib 发送带自定义请求头的 POST 请求（供 AgentHand OAuth/MCP 使用）。"""
+    req = urllib.request.Request(url=url, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+            status = getattr(resp, "status", 200)
+            raw_text = resp.read().decode("utf-8", errors="replace")
+            return int(status), raw_text
+    except urllib.error.HTTPError as exc:
+        raw_text = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        return int(exc.code), raw_text
+
+
+def _build_agenthand_opening(title: str, message: str) -> str:
+    """将通知标题与正文整理为适合电话语音播报的简明口播开场白。"""
+    clean_title = " ".join(str(title or "").split())
+    clean_msg = "，".join(line.strip() for line in str(message or "").splitlines() if line.strip())
+    parts = ["老板您好，松果前台来电提醒。"]
+    if clean_title:
+        parts.append(f"{clean_title}。")
+    if clean_msg:
+        parts.append(f"{clean_msg}。")
+    parts.append("请您及时处理。")
+    return "".join(parts)[:320]
+
+
 def build_payload(
     channel: str,
     title: str,
@@ -101,6 +150,17 @@ def build_payload(
         return {
             "msgtype": "text",
             "text": {"content": full_text},
+        }
+    if norm_channel == "pushplus":
+        return {
+            "title": f"{urgency_label} {title}".strip(),
+            "content": str(message or "").strip() or full_text,
+            "template": "txt",
+        }
+    if norm_channel == "serverchan":
+        return {
+            "title": f"{urgency_label} {title}".strip(),
+            "desp": str(message or "").strip() or full_text,
         }
     # 通用 webhook 通道保留结构化字段
     return {
@@ -138,8 +198,38 @@ def _check_channel_response(channel: str, status_code: int, resp_text: str) -> t
         if errcode is not None and errcode != 0:
             errmsg = parsed.get("errmsg", "platform_error")
             return False, f"平台返回错误 errcode={errcode}: {errmsg}"
+    elif channel == "pushplus":
+        code = parsed.get("code")
+        if code is not None and int(code) != 200:
+            msg = parsed.get("msg", "pushplus_error")
+            return False, f"PushPlus 返回错误 code={code}: {msg}"
+    elif channel == "serverchan":
+        code = parsed.get("code")
+        if code is not None and int(code) != 0:
+            msg = parsed.get("message", parsed.get("errmsg", "serverchan_error"))
+            return False, f"Server酱返回错误 code={code}: {msg}"
 
     return True, f"发送成功 (HTTP {status_code})"
+
+
+def _resolve_channel_endpoint(channel: str, raw_target: str) -> tuple[str, dict[str, Any]]:
+    """将通道配置（URL 或纯 Token/SendKey）解析为实际请求 URL 与附加 payload 字段。"""
+    clean = (raw_target or "").strip()
+    if channel == "pushplus":
+        if "://" not in clean:
+            return PUSHPLUS_ENDPOINT, {"token": clean}
+        parsed = urllib.parse.urlsplit(clean)
+        q = urllib.parse.parse_qs(parsed.query)
+        token = (q.get("token") or [""])[0].strip()
+        if token:
+            base = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+            return base, {"token": token}
+        return clean, {}
+    if channel == "serverchan":
+        if "://" not in clean:
+            return SERVERCHAN_URL_TEMPLATE.format(key=urllib.parse.quote(clean, safe="")), {}
+        return clean, {}
+    return clean, {}
 
 
 class Notifier:
@@ -151,11 +241,17 @@ class Notifier:
         timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
         clock: Callable[[], float] | None = None,
         http_sender: HttpSender | None = None,
+        agenthand_auth_path: str | Path | None = None,
+        agenthand_sender: AuthHttpSender | None = None,
     ) -> None:
         self.cooldown_seconds = max(0.0, float(cooldown_seconds))
         self.timeout_seconds = max(1.0, float(timeout_seconds))
         self._clock = clock or time.monotonic
         self._http_sender = http_sender or _default_http_sender
+        self._agenthand_auth_path = (
+            Path(agenthand_auth_path) if agenthand_auth_path is not None else DEFAULT_AGENTHAND_AUTH_PATH
+        )
+        self._agenthand_sender = agenthand_sender or _default_auth_http_sender
         self._lock = threading.Lock()
         self._last_sent: dict[tuple[str, str], float] = {}
 
@@ -210,13 +306,37 @@ class Notifier:
 
         clean_url = (webhook_url or "").strip()
         if not clean_url:
-            return False, norm_channel, "未配置 Webhook 地址"
+            empty_hint = "未配置 AgentHand 接收号码" if norm_channel == "agenthand" else "未配置 Webhook 地址或推送 Token"
+            return False, norm_channel, empty_hint
 
-        parsed = urllib.parse.urlsplit(clean_url)
+        dedupe_key = (key or f"{(urgency or 'normal').strip().lower()}:{title.strip()}").lower()
+
+        if norm_channel == "agenthand":
+            allowed, remaining = self._check_and_mark_cooldown(
+                norm_channel,
+                dedupe_key,
+                bypass_cooldown,
+            )
+            if not allowed:
+                return (
+                    False,
+                    norm_channel,
+                    f"触发防刷屏限流，请在 {remaining} 秒后重试",
+                )
+            ok, detail = self._send_agenthand_call(
+                target_number=clean_url,
+                title=title,
+                message=message,
+            )
+            if not ok:
+                self._rollback_cooldown(norm_channel, dedupe_key, bypass_cooldown)
+            return ok, norm_channel, detail
+
+        request_url, extra_fields = _resolve_channel_endpoint(norm_channel, clean_url)
+        parsed = urllib.parse.urlsplit(request_url)
         if parsed.scheme not in ("http", "https") or not parsed.netloc:
             return False, norm_channel, f"Webhook 地址格式非法: {mask_webhook_url(clean_url)}"
 
-        dedupe_key = (key or f"{(urgency or 'normal').strip().lower()}:{title.strip()}").lower()
         allowed, remaining = self._check_and_mark_cooldown(
             norm_channel,
             dedupe_key,
@@ -237,8 +357,10 @@ class Notifier:
                 urgency=urgency,
                 metadata=metadata,
             )
+            if extra_fields:
+                payload.update(extra_fields)
             status_code, resp_text = self._http_sender(
-                clean_url,
+                request_url,
                 payload,
                 self.timeout_seconds,
             )
@@ -262,6 +384,144 @@ class Notifier:
                 norm_channel,
                 f"通知发送失败: {safe_err} ({mask_webhook_url(clean_url)})",
             )
+
+    def _refresh_agenthand_token(self, auth: dict[str, Any], timeout: float) -> bool:
+        """使用 refresh_token 刷新 AgentHand OAuth 访问令牌并以 0600 权限落盘。"""
+        token_url = str(auth.get("token_url") or "").strip()
+        refresh_token = str(auth.get("refresh_token") or "").strip()
+        client_id = str(auth.get("client_id") or "").strip()
+        if not token_url or not refresh_token or not client_id:
+            return False
+        form_body = urllib.parse.urlencode(
+            {
+                "grant_type": "refresh_token",
+                "client_id": client_id,
+                "refresh_token": refresh_token,
+            }
+        ).encode("utf-8")
+        status, raw = self._agenthand_sender(
+            token_url,
+            form_body,
+            {"Content-Type": "application/x-www-form-urlencoded"},
+            timeout,
+        )
+        if not (200 <= status < 300):
+            return False
+        try:
+            tok = json.loads(raw)
+        except json.JSONDecodeError:
+            return False
+        new_access = str(tok.get("access_token") or "").strip()
+        if not new_access:
+            return False
+        auth["access_token"] = new_access
+        if tok.get("refresh_token"):
+            auth["refresh_token"] = str(tok["refresh_token"])
+        if tok.get("expires_in"):
+            auth["expires_in"] = int(tok["expires_in"])
+        auth["obtained_at"] = int(time.time())
+        try:
+            self._agenthand_auth_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._agenthand_auth_path.with_suffix(".json.tmp")
+            tmp_path.write_text(json.dumps(auth, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.chmod(tmp_path, 0o600)
+            os.replace(tmp_path, self._agenthand_auth_path)
+        except OSError:
+            pass
+        return True
+
+    def _send_agenthand_call(
+        self,
+        target_number: str,
+        title: str,
+        message: str,
+    ) -> tuple[bool, str]:
+        """调用 AgentHand MCP call_dial 工具发起外呼 AI 电话通知。"""
+        masked_target = mask_webhook_url(target_number)
+        if not self._agenthand_auth_path.is_file():
+            return False, f"未找到 AgentHand 授权文件，请先完成配对 ({masked_target})"
+        try:
+            auth = json.loads(self._agenthand_auth_path.read_text(encoding="utf-8"))
+        except Exception:
+            return False, f"AgentHand 授权文件读取失败 ({masked_target})"
+
+        mcp_url = str(auth.get("mcp_url") or "").strip()
+        access_token = str(auth.get("access_token") or "").strip()
+        if not mcp_url or not access_token:
+            return False, f"AgentHand 授权配置不完整 ({masked_target})"
+
+        timeout = max(self.timeout_seconds, 12.0)
+        obtained_at = int(auth.get("obtained_at") or 0)
+        expires_in = int(auth.get("expires_in") or 0)
+        if obtained_at and expires_in and (time.time() >= obtained_at + expires_in - 300):
+            self._refresh_agenthand_token(auth, timeout)
+            access_token = str(auth.get("access_token") or access_token)
+
+        opening = _build_agenthand_opening(title, message)
+        rpc_body = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": int(time.time() * 1000) % 1000000,
+                "method": "tools/call",
+                "params": {
+                    "name": "call_dial",
+                    "arguments": {
+                        "number": target_number,
+                        "opening": opening,
+                        "goal": "向老板清晰播报松果前台的访客留资或门店呼叫信息，确认收到后礼貌结束通话。",
+                    },
+                },
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+        def _invoke(token: str) -> tuple[int, str]:
+            return self._agenthand_sender(
+                mcp_url,
+                rpc_body,
+                {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    "Authorization": f"Bearer {token}",
+                },
+                timeout,
+            )
+
+        try:
+            status, raw = _invoke(access_token)
+            if status == 401 and self._refresh_agenthand_token(auth, timeout):
+                access_token = str(auth.get("access_token") or "")
+                status, raw = _invoke(access_token)
+        except Exception as exc:
+            safe_err = str(exc).replace(access_token, "***").replace(target_number, masked_target)[:200]
+            return False, f"AgentHand 外呼请求失败: {safe_err} ({masked_target})"
+
+        if not (200 <= status < 300):
+            return False, f"AgentHand 接口返回 HTTP {status} ({masked_target})"
+
+        text = raw.strip()
+        if "data:" in text:
+            for line in text.splitlines():
+                if line.startswith("data:"):
+                    text = line[5:].strip()
+        try:
+            parsed = json.loads(text) if text else {}
+        except json.JSONDecodeError:
+            return True, f"已发起 AgentHand 外呼 ({masked_target})"
+
+        if isinstance(parsed, dict) and parsed.get("error"):
+            err_msg = str(parsed["error"].get("message") if isinstance(parsed["error"], dict) else parsed["error"])
+            return False, f"AgentHand 调用失败: {err_msg[:160]} ({masked_target})"
+
+        result = parsed.get("result") if isinstance(parsed, dict) else None
+        if isinstance(result, dict) and result.get("isError"):
+            content = result.get("content") or []
+            err_detail = ""
+            if content and isinstance(content[0], dict):
+                err_detail = str(content[0].get("text") or "")[:160]
+            return False, f"AgentHand 拨号失败: {err_detail or 'unknown'} ({masked_target})"
+
+        return True, f"已通过 AgentHand 发起外呼 ({masked_target})"
 
     def send_from_settings(
         self,

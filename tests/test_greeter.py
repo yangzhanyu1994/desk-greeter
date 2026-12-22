@@ -29,6 +29,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -587,6 +588,253 @@ class TestOcrImporter(unittest.TestCase):
         )
         self.assertTrue(res["ok"])
         self.assertEqual(res["reply"], "这款磁吸手机支架标价45元，目前库存紧张哦。")
+
+    def test_chat_reception_reply_anchors_visual_context(self) -> None:
+        captured: Dict[str, Any] = {}
+
+        def fake_chat_sender(url, body, headers, timeout):
+            captured["messages"] = body["messages"]
+            resp = {
+                "choices": [
+                    {"message": {"content": "您展示的这款磁吸手机支架店内标价45元，目前库存紧张。"}}
+                ]
+            }
+            return 200, json.dumps(resp, ensure_ascii=False)
+
+        res = ocr_importer.chat_reception_reply(
+            user_text="这个有吗",
+            shop_info={"shop_name": "Aqara智能家居门店"},
+            matched_items=[{"name": "磁吸手机支架", "price": "45元", "stock_status": "紧张"}],
+            visual_desc={
+                "name": "手机无线充电器支架",
+                "highlights": "银灰色金属质感底座，黑色圆形充电面，L型立式设计",
+            },
+            api_key="sk-test-chat",
+            http_sender=fake_chat_sender,
+        )
+        self.assertTrue(res["ok"])
+        sys_msg = captured["messages"][0]["content"]
+        user_msg = captured["messages"][-1]["content"]
+        self.assertIn("严禁反问", sys_msg)
+        self.assertIn("手机无线充电器支架", user_msg)
+
+    def test_ambiguous_visual_match_asks_for_exact_model(self) -> None:
+        ceiling_items = [
+            {"name": "Aqara 幻彩吸顶灯T1", "aliases": "白色 32W", "price": "499元/Pcs", "stock_status": "在售"},
+            {"name": "万象天镜吸顶灯V1", "aliases": "圆形 60W", "price": "1899元/个", "stock_status": "在售"},
+            {"name": "Aqara云熙吸顶灯 D1S（白）", "aliases": "40W,D1S", "price": "469元/个", "stock_status": "在售"},
+        ]
+        self.assertTrue(ocr_importer.is_ambiguous_visual_match("这个有吗", "圆形吸顶灯", ceiling_items))
+        self.assertFalse(ocr_importer.is_ambiguous_visual_match("这个D1S有吗", "圆形吸顶灯", ceiling_items))
+
+        captured: Dict[str, Any] = {}
+
+        def fake_chat_sender(url, body, headers, timeout):
+            captured["messages"] = body["messages"]
+            resp = {
+                "choices": [
+                    {"message": {"content": "我们库里有几种不同类型的相似吸顶灯，您方便看一下具体型号告诉我，我帮您查吗？"}}
+                ]
+            }
+            return 200, json.dumps(resp, ensure_ascii=False)
+
+        res = ocr_importer.chat_reception_reply(
+            user_text="这个有吗",
+            shop_info={"shop_name": "Aqara智能家居门店"},
+            matched_items=ceiling_items,
+            visual_desc={"name": "圆形吸顶灯", "highlights": "白色圆形吸顶灯"},
+            api_key="sk-test-chat",
+            http_sender=fake_chat_sender,
+        )
+        self.assertTrue(res["ok"])
+        self.assertIn("严禁随机挑选其中一款", captured["messages"][0]["content"])
+        self.assertIn("切勿随机挑一款报价", captured["messages"][-1]["content"])
+
+        fallback_reply = web_server._build_simulated_reply({"name": "圆形吸顶灯"}, ceiling_items)
+        self.assertIn("具体型号", fallback_reply)
+        self.assertNotIn("499元", fallback_reply)
+
+    def test_vision_match_synonym_product_without_false_positive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            st = storage_mod.GreeterStorage(Path(tmpdir) / "vision.db")
+            st.add_catalog_item(
+                name="G4门铃支架",
+                aliases="白色",
+                category="配件",
+                price="49元/个",
+                stock_status="在售",
+                highlights="规格：白色",
+            )
+            target = st.add_catalog_item(
+                name="磁吸手机支架",
+                aliases="手机支架,磁吸支架,桌面支架",
+                category="数码配件",
+                price="45元",
+                stock_status="紧张",
+                highlights="灰色金属材质,圆形黑色磁吸面,L型立式结构,简约设计",
+            )
+            hits, _ = web_server._match_catalog_from_vision(
+                st,
+                {
+                    "name": "手机无线充电器支架",
+                    "aliases": "",
+                    "highlights": "银灰色金属质感底座，黑色圆形充电面，L型立式设计，简约现代风格",
+                },
+                limit=5,
+            )
+            self.assertTrue(hits)
+            self.assertEqual(hits[0]["id"], target["id"])
+            self.assertEqual(len(hits), 1)
+
+            # 不相干商品（仅泛色词重合）不得误命中
+            miss_hits, _ = web_server._match_catalog_from_vision(
+                st,
+                {
+                    "name": "黑色保温杯",
+                    "aliases": "水杯",
+                    "highlights": "黑色,金属材质,简约设计",
+                },
+                limit=5,
+            )
+            self.assertEqual(miss_hits, [])
+            st.close()
+
+    def test_speech_search_curtain_motors_excludes_accessories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            st = storage_mod.GreeterStorage(Path(tmpdir) / "curtain.db")
+            st.add_catalog_item(name="窗帘轨道", aliases="3米", category="配件", price="597元/根")
+            st.add_catalog_item(name="A1窗帘电机配件", aliases="遥控器", category="配件", price="4元/个")
+            st.add_catalog_item(name="窗帘电机C200 传动箱", aliases="白色", category="配件", price="50元/个")
+            st.add_catalog_item(name="Aqara 智能窗帘电机 E1", aliases="白色,E1", category="窗帘电机", price="399元/个")
+            st.add_catalog_item(name="Aqara 智能窗帘电机 C3（带传动箱）", aliases="白色,C3", category="窗帘电机", price="699元/个")
+            st.add_catalog_item(name="智能隐形窗帘电机C200", aliases="白色", category="窗帘电机", price="499元/个")
+            st.add_catalog_item(name="风琴智能窗帘电机 C4", aliases="顶装,C4", category="窗帘电机", price="999元/个")
+
+            for query in ("窗帘电机有几种", "电动窗帘电机选哪款？"):
+                hits = web_server._search_catalog_from_speech(st, query, limit=12)
+                names = [h["name"] for h in hits]
+                self.assertEqual(len(hits), 4, f"查询 {query} 应完整命中 4 款电机，实际: {names}")
+                self.assertIn("Aqara 智能窗帘电机 C3（带传动箱）", names)
+                for bad in ("窗帘轨道", "A1窗帘电机配件", "窗帘电机C200 传动箱"):
+                    self.assertNotIn(bad, names)
+
+            # 顾客明确问传动箱时应能查到传动箱
+            acc_hits = web_server._search_catalog_from_speech(st, "窗帘电机传动箱多少钱", limit=12)
+            self.assertTrue(any("传动箱" in h["name"] for h in acc_hits))
+            st.close()
+
+    def test_pushplus_and_serverchan_notify_channels(self) -> None:
+        calls: List[Tuple[str, Dict[str, Any]]] = []
+
+        def fake_sender(url: str, payload: Dict[str, Any], timeout: float) -> Tuple[int, str]:
+            calls.append((url, payload))
+            if "pushplus" in url:
+                if payload.get("token") == "bad_token_1234":
+                    return 200, json.dumps({"code": 900, "msg": "用户token不存在"})
+                return 200, json.dumps({"code": 200, "msg": "请求成功"})
+            return 200, json.dumps({"code": 0, "message": ""})
+
+        nt = notifier_mod.Notifier(cooldown_seconds=60.0, http_sender=fake_sender)
+
+        # PushPlus 支持直接填纯 Token
+        ok, ch, detail = nt.send(
+            channel="pushplus",
+            webhook_url="abcd1234efgh5678ijkl9012mnop3456",
+            title="[Aqara门店] 顾客留资",
+            message="张先生 13800000000 咨询窗帘电机C3",
+            urgency="high",
+            bypass_cooldown=True,
+        )
+        self.assertTrue(ok, detail)
+        self.assertEqual(ch, "pushplus")
+        self.assertEqual(calls[-1][0], notifier_mod.PUSHPLUS_ENDPOINT)
+        self.assertEqual(calls[-1][1]["token"], "abcd1234efgh5678ijkl9012mnop3456")
+        self.assertIn("[高]", calls[-1][1]["title"])
+
+        # PushPlus 业务失败需返回错误且脱敏 Token
+        ok_bad, _, detail_bad = nt.send(
+            channel="pushplus",
+            webhook_url="bad_token_1234",
+            title="测试",
+            message="测试",
+            bypass_cooldown=True,
+        )
+        self.assertFalse(ok_bad)
+        self.assertIn("900", detail_bad)
+        self.assertNotIn("bad_token_1234", detail_bad)
+
+        # Server酱支持直接填纯 SendKey
+        ok_sc, ch_sc, detail_sc = nt.send(
+            channel="serverchan",
+            webhook_url="SCT123456TESTKEY",
+            title="[Aqara门店] 测试通知",
+            message="内容正文",
+            bypass_cooldown=True,
+        )
+        self.assertTrue(ok_sc, detail_sc)
+        self.assertEqual(ch_sc, "serverchan")
+        self.assertEqual(calls[-1][0], "https://sctapi.ftqq.com/SCT123456TESTKEY.send")
+        self.assertEqual(calls[-1][1]["desp"], "内容正文")
+
+    def test_agenthand_channel_dial_and_refresh(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            auth_file = Path(tmpdir) / "agenthand_auth.json"
+            auth_file.write_text(
+                json.dumps(
+                    {
+                        "mcp_url": "https://droidpod.example.ts.net/mcp",
+                        "token_url": "https://droidpod.example.ts.net/oauth/token",
+                        "client_id": "client_test_1",
+                        "access_token": "expired_access_secret_tok",
+                        "refresh_token": "refresh_secret_tok",
+                        "expires_in": 3600,
+                        "obtained_at": int(time.time()),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            seen_requests: List[Tuple[str, Dict[str, str], str]] = []
+
+            def fake_auth_sender(
+                url: str,
+                body: bytes,
+                headers: Dict[str, str],
+                _timeout: float,
+            ) -> Tuple[int, str]:
+                text = body.decode("utf-8")
+                seen_requests.append((url, dict(headers), text))
+                if url.endswith("/oauth/token"):
+                    return 200, json.dumps({"access_token": "fresh_access_secret_tok", "expires_in": 7200})
+                if headers.get("Authorization") == "Bearer expired_access_secret_tok":
+                    return 401, '{"error":"unauthorized"}'
+                return 200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "dialing"}]}})
+
+            nt = notifier_mod.Notifier(
+                cooldown_seconds=60.0,
+                agenthand_auth_path=auth_file,
+                agenthand_sender=fake_auth_sender,
+            )
+            ok, ch, detail = nt.send(
+                channel="agenthand",
+                webhook_url="13900009999",
+                title="新访客留资：李女士",
+                message="联系方式：13800138000\n咨询意向：智能门锁",
+                urgency="high",
+                key="lead:13800138000",
+            )
+            self.assertTrue(ok, detail)
+            self.assertEqual(ch, "agenthand")
+            # 脱敏校验：不得泄露完整号码与任何 token
+            self.assertNotIn("13900009999", detail)
+            self.assertNotIn("fresh_access_secret_tok", detail)
+            self.assertEqual(len(seen_requests), 3)
+            dial_payload = json.loads(seen_requests[-1][2])
+            self.assertEqual(dial_payload["params"]["name"], "call_dial")
+            self.assertEqual(dial_payload["params"]["arguments"]["number"], "13900009999")
+            self.assertIn("李女士", dial_payload["params"]["arguments"]["opening"])
+            saved = json.loads(auth_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["access_token"], "fresh_access_secret_tok")
 
     def test_parse_voice_note(self) -> None:
         v1 = ocr_importer.parse_voice_note("这个卖10元")
@@ -1226,6 +1474,8 @@ class TestStaticRedLines(unittest.TestCase):
                     hits.append(f"{path.relative_to(PROJECT_ROOT)}:{idx}")
         self.assertFalse(self.EMOJI_RE.search(web_server.ADMIN_HTML), "ADMIN_HTML 包含 Emoji")
         self.assertIn("liveMatchBox", web_server.ADMIN_HTML)
+        self.assertIn("稍等，我看到了，我帮您查一下。", web_server.ADMIN_HTML)
+        self.assertIn("simSpeakSeq", web_server.ADMIN_HTML)
         self.assertIsNone(re.search(r'(?:src|href)=["\']https?://', web_server.ADMIN_HTML), "ADMIN_HTML 不应引用外部 CDN")
         self.assertEqual(hits, [], f"发现 Emoji 字符: {hits}")
 

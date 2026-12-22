@@ -1027,6 +1027,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="field">
         <label for="notifyChannel">默认主通知通道</label>
         <select id="notifyChannel">
+          <option value="agenthand">AgentHand AI 电话（自动拨打手机）</option>
           <option value="pushplus">个人微信（PushPlus）</option>
           <option value="serverchan">个人微信（Server酱）</option>
           <option value="feishu">飞书机器人</option>
@@ -1034,6 +1035,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           <option value="dingtalk">钉钉机器人</option>
           <option value="webhook">通用 HTTP Webhook</option>
         </select>
+      </div>
+      <div class="field">
+        <label for="agenthandPhone">AgentHand 接听手机号（收到留资时自动拨打此号码）</label>
+        <input id="agenthandPhone" type="text" placeholder="例如 13800138000 或已保存联系人姓名">
       </div>
       <div class="field">
         <label for="pushplusUrl">PushPlus Token（或完整推送 URL，微信扫码获取）</label>
@@ -1219,6 +1224,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     $('faqText').value = s.faq || '';
 
     $('notifyChannel').value = s.notify_channel || 'feishu';
+    $('agenthandPhone').value = s.agenthand_webhook || s.agenthand_webhook_url || '';
     $('pushplusUrl').value = s.pushplus_webhook || s.pushplus_webhook_url || '';
     $('serverchanUrl').value = s.serverchan_webhook || s.serverchan_webhook_url || '';
     $('feishuUrl').value = s.feishu_webhook || s.feishu_webhook_url || '';
@@ -1454,6 +1460,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       wifi_password: $('wifiPassword').value.trim(),
       faq: $('faqText').value.trim(),
       notify_channel: $('notifyChannel').value,
+      agenthand_webhook_url: $('agenthandPhone').value.trim(),
+      agenthand_webhook: $('agenthandPhone').value.trim(),
       pushplus_webhook_url: $('pushplusUrl').value.trim(),
       serverchan_webhook_url: $('serverchanUrl').value.trim(),
       feishu_webhook_url: $('feishuUrl').value.trim(),
@@ -2696,6 +2704,8 @@ class WebAppContext:
             "faq",
             "notify_channel",
             "notify_webhook_url",
+            "agenthand_webhook_url",
+            "agenthand_webhook",
             "pushplus_webhook_url",
             "serverchan_webhook_url",
             "feishu_webhook_url",
