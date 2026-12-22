@@ -532,7 +532,7 @@ class DeskGreeterApp:
         welcome = str(
             settings.get("welcome_msg")
             or settings.get("welcome_message")
-            or "您好，我是Aqara智能售货员，请问您有什么想要的可以拿过来问我哦"
+            or "您好，有什么可以帮您的？可以让我查价格，咨询产品功能，或者把产品拿过来给我看。"
         ).strip()
         if not welcome:
             return None
@@ -565,18 +565,19 @@ class DeskGreeterApp:
             return None
 
     def _play_welcome_greeting(self, settings: dict[str, Any]) -> None:
-        """在启动 O5 前零延迟主动播报迎宾语，后台异步播放不阻塞主线程。"""
+        """在启动 O5 前通过 plughw:0,1 同步播报迎宾语，播完自动释放声卡供 O5 独占使用。"""
         aplay_bin = shutil.which("aplay")
         if not aplay_bin:
             return
         wav_path = self._ensure_welcome_wav(settings)
         if wav_path is None or not wav_path.is_file():
             return
-        for args in ([aplay_bin, "-q", str(wav_path)], [aplay_bin, "-q", "-D", "plughw:0,1", str(wav_path)]):
+        # MaixCAM2 无默认 ALSA 设备，必须优先指定 plughw:0,1，且同步播完再交接声卡给 O5
+        for args in ([aplay_bin, "-q", "-D", "plughw:0,1", str(wav_path)], [aplay_bin, "-q", str(wav_path)]):
             try:
-                # 改用 Popen 异步播放，避免阻塞主线程导致 O5 延迟拉起
-                subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return
+                proc = subprocess.run(args, capture_output=True, timeout=15)
+                if proc.returncode == 0:
+                    return
             except Exception:
                 continue
 
