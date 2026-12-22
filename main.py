@@ -582,6 +582,9 @@ class DeskGreeterApp:
                 continue
 
     def _run_o5_session(self, trigger_type: str, settings: dict[str, Any]) -> None:
+        # 新会话开始前清空上一轮商品核对卡，避免屏幕上残留旧商品图
+        self.web_context.set_last_matched_item(None)
+        self._last_active_matched_key = ""
         self._ui.show(self._disp, self._build_view_state(settings))
         self._flash_welcome_light(0.35)
         self._play_welcome_greeting(settings)

@@ -2368,6 +2368,24 @@ def _is_accessory_catalog_item(item: Dict[str, Any]) -> bool:
     return any(name.endswith(suf) for suf in _ACCESSORY_NAME_SUFFIXES)
 
 
+_VAGUE_LOOKUP_TERMS = frozenset({
+    "传感器", "迷你传感器", "智能传感器", "控制器", "面板", "设备", "盒子", "包装盒", "产品", "商品", "配件", "开关",
+})
+
+
+def _is_too_vague_lookup(query: str) -> bool:
+    """判断 O5 传入的查库词是否只有品牌/修饰词+裸泛词（如 'Aqara 迷你传感器'），缺少具体品名或型号。"""
+    cleaned = re.sub(r"[？?！!。，,、；;：:\"'（）()\[\]]+", " ", str(query or "")).strip()
+    if not cleaned:
+        return False
+    # 包含明确型号词（如 H1/T1/V1/FP2/M200）不算泛词
+    if re.search(r"\b(?:[a-zA-Z]+\d+[a-zA-Z0-9]*|\d+[a-zA-Z]+[a-zA-Z0-9]*)\b", cleaned):
+        return False
+    ignore = {"aqara", "绿米", "智能", "迷你", "mini", "白色", "黑色", "灰色", "银色", "新款", "经典", "小巧"}
+    parts = [p.strip().lower() for p in cleaned.split() if p.strip() and p.strip().lower() not in ignore]
+    return bool(parts) and all(p in _VAGUE_LOOKUP_TERMS for p in parts)
+
+
 def _search_catalog_from_speech(storage: Any, message: str, limit: int = 12) -> List[Dict[str, Any]]:
     """从顾客自然口语中清洗问句套话并检索商品库，优先精确型号与品类词。"""
     text = str(message or "").strip()
@@ -3378,6 +3396,18 @@ def _make_handler_class(ctx: WebAppContext):
                 if path == "/api/tools/lookup_catalog":
                     body = self._read_json()
                     query = str(body.get("query") or "").strip()
+                    if query and _is_too_vague_lookup(query):
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "query": query,
+                                "count": 0,
+                                "items": [],
+                                "note": f"查询词「{query}」过于宽泛，缺少具体品名或型号。请先语音提示顾客把商品或包装正面拿近一点、避开反光，看清具体中文名称或型号（如语音伴侣、门窗传感器、H1/T1/V1）后再查库，不要盲猜也不要结束会话。",
+                            },
+                        )
+                        return
                     if query:
                         raw_items = ctx.storage.search_catalog(query, limit=10)
                         model_tokens = [
@@ -3528,6 +3558,23 @@ def _make_handler_class(ctx: WebAppContext):
                 if path == "/api/tools/end_session":
                     body = self._read_json()
                     summary = str(body.get("summary") or "接待结束").strip()
+                    # 防误挂断护栏：在真实活跃会话中，若刚查完商品不足 5 秒且摘要未体现明确道别，则拒绝提前结束
+                    recent_match = ctx.get_last_matched_item(max_age_sec=5.0)
+                    farewell_words = ("再见", "拜拜", "离开", "走了", "不看", "不需要", "谢谢", "留资", "采购")
+                    if (
+                        ctx.is_active_fn()
+                        and recent_match is not None
+                        and not any(w in summary for w in farewell_words)
+                    ):
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": False,
+                                "summary": summary,
+                                "message": "刚刚完成商品查询，顾客尚未明确道别，请先完整报出价格与功能并继续等待顾客回应，切勿现在结束会话。",
+                            },
+                        )
+                        return
                     if ctx.on_end_session is not None:
                         ctx.on_end_session(summary)
                     self._send_json(
