@@ -781,7 +781,13 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     </div>
 
     <div class="card">
-      <h2>最近留资记录</h2>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+        <h2 style="margin:0;">最近留资记录</h2>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#475569;cursor:pointer;user-select:none;">
+          <input type="checkbox" id="privacyMaskToggle" checked>
+          <span>隐私脱敏展示（录屏/演示默认隐藏姓名、手机号与地址）</span>
+        </label>
+      </div>
       <div class="table-wrap">
         <table>
           <thead>
@@ -1420,7 +1426,35 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  var lastDashboardData = null;
+
+  function maskVisitorNameUi(name) {
+    var s = String(name || '').trim();
+    if (!s || s === '未留名访客' || s === '未留名') return s;
+    return s.length === 1 ? (s + '*') : (s.slice(0, 1) + '*'.repeat(Math.min(s.length - 1, 2)));
+  }
+
+  function maskContactUi(val) {
+    var s = String(val || '').trim();
+    if (!s) return '';
+    var m = s.replace(/(^|\D)(1[3-9]\d)\d{4}(\d{4})(\D|$)/g, '$1$2****$3$4');
+    if (m !== s) return m;
+    m = s.replace(/(\d{3})\d{4,8}(\d{2,4})/g, '$1****$2');
+    if (m !== s) return m;
+    return s.length >= 4 ? (s.slice(0, 2) + '****' + s.slice(-2)) : '***';
+  }
+
+  function maskSummaryUi(val) {
+    var s = String(val || '').trim();
+    if (!s) return '';
+    s = s.replace(/(^|\D)(1[3-9]\d)\d{4}(\d{4})(\D|$)/g, '$1$2****$3$4');
+    s = s.replace(/[\u4e00-\u9fa5A-Za-z0-9]{2,12}(?:省|市|区|县|镇|街道|大道|路|街|巷|弄|小区|花园|大厦|广场|号楼|栋|单元|室|号)/g, '[地址已脱敏]');
+    return s;
+  }
+
   function renderDashboard(data) {
+    lastDashboardData = data;
+    var privacyOn = !$('privacyMaskToggle') || $('privacyMaskToggle').checked;
     var st = data.stats || {};
     $('statSessions').textContent = st.sessions_count != null ? st.sessions_count : (st.sessions_today != null ? st.sessions_today : 0);
     $('statLeads').textContent = st.leads_count != null ? st.leads_count : (st.leads_today != null ? st.leads_today : 0);
@@ -1444,20 +1478,24 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     var leads = data.recent_leads || [];
     $('leadsTbody').innerHTML = leads.length ? leads.map(function(l) {
       var ntag = l.notified ? '<span class="tag ok">已通知</span>' : '<span class="tag warn">未通知</span>';
+      var vname = privacyOn ? maskVisitorNameUi(l.visitor_name || '') : (l.visitor_name || '');
+      var vcontact = privacyOn ? maskContactUi(l.contact || '') : (l.contact || '');
+      var vintent = privacyOn ? maskSummaryUi(l.intent || '') : (l.intent || '');
       return '<tr><td>' + escapeHtml((l.created_at || '').slice(5, 19)) + '</td>' +
-        '<td>' + escapeHtml(l.visitor_name || '') + '</td>' +
-        '<td>' + escapeHtml(l.contact || '') + '</td>' +
-        '<td>' + escapeHtml(l.intent || '') + '</td>' +
+        '<td>' + escapeHtml(vname) + '</td>' +
+        '<td>' + escapeHtml(vcontact) + '</td>' +
+        '<td>' + escapeHtml(vintent) + '</td>' +
         '<td>' + ntag + '</td></tr>';
     }).join('') : '<tr><td colspan="5" style="color:#64748b">暂无留资记录</td></tr>';
 
     var sess = data.recent_sessions || [];
     $('sessionsTbody').innerHTML = sess.length ? sess.map(function(s) {
+      var ssum = privacyOn ? maskSummaryUi(s.summary || '') : (s.summary || '');
       return '<tr><td>' + escapeHtml((s.started_at || '').slice(5, 19)) + '</td>' +
         '<td>' + escapeHtml(s.trigger_type || '') + '</td>' +
         '<td>' + escapeHtml(Math.round(Number(s.duration_sec || 0)) + 's') + '</td>' +
         '<td>' + escapeHtml(s.end_reason || '') + '</td>' +
-        '<td>' + escapeHtml(s.summary || '') + '</td></tr>';
+        '<td>' + escapeHtml(ssum) + '</td></tr>';
     }).join('') : '<tr><td colspan="5" style="color:#64748b">暂无接待记录</td></tr>';
 
     var qrBox = $('qrPreviewBox');
@@ -2205,6 +2243,12 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           simVoiceBtn.textContent = '语音提问';
         };
         simRec.start();
+      });
+    }
+
+    if ($('privacyMaskToggle')) {
+      $('privacyMaskToggle').addEventListener('change', function() {
+        if (lastDashboardData) renderDashboard(lastDashboardData);
       });
     }
 

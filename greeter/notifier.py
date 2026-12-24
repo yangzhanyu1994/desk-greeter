@@ -38,22 +38,19 @@ AuthHttpSender = Callable[[str, bytes, dict[str, str], float], tuple[int, str]]
 
 
 def mask_webhook_url(url: str) -> str:
-    """脱敏 Webhook URL 或推送令牌，绝不在返回值或报错中泄露完整密钥/令牌。"""
+    """脱敏 Webhook URL 或推送令牌，绝不在返回值或报错中泄露完整密钥/令牌/尾号。"""
     raw = (url or "").strip()
     if not raw:
         return "<empty>"
     if "://" not in raw:
-        tail = raw[-4:] if len(raw) >= 8 else ""
-        return f"<token:***{tail}>"
+        return "<redacted>"
     try:
         parsed = urllib.parse.urlsplit(raw)
         if not parsed.scheme or not parsed.netloc:
             return "<invalid-url>"
-        path = parsed.path or ""
-        tail = path[-4:] if len(path) >= 8 else ""
-        return f"{parsed.scheme}://{parsed.netloc}/***{tail}"
+        return f"{parsed.scheme}://{parsed.netloc}/***"
     except Exception:
-        return "<masked-url>"
+        return "<redacted>"
 
 
 def _sanitize_error_text(text: str, raw_url: str) -> str:

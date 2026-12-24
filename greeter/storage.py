@@ -46,6 +46,7 @@ _LONG_DIGITS_RE = re.compile(r"(?<!\d)(\d{3})\d{4,8}(\d{2,4})(?!\d)")
 _EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
 _TS_NET_RE = re.compile(r"https?://[A-Za-z0-9.-]+\.ts\.net\S*", re.IGNORECASE)
 _BEARER_RE = re.compile(r"(?i)(bearer\s+|token[\"':=\s]+|api[_-]?key[\"':=\s]+|secret[\"':=\s]+)([A-Za-z0-9._-]{6,})")
+_MASKED_TOKEN_RE = re.compile(r"<token:[^>]+>", re.IGNORECASE)
 _MAX_MODEL_TRACES = 300
 
 
@@ -76,14 +77,15 @@ def mask_visitor_name(value: str) -> str:
 
 
 def sanitize_trace_text(value: Any, max_len: int = 400) -> str:
-    """清理追踪日志中的手机号、邮箱、内网域名与密钥片段。"""
+    """清理追踪日志中的手机号、邮箱、内网域名与密钥/尾号片段。"""
     text = str(value or "").strip()
     if not text:
         return ""
+    text = _MASKED_TOKEN_RE.sub("<redacted>", text)
     text = _PHONE_RE.sub(r"\1****\2", text)
     text = _EMAIL_RE.sub(r"\1***@\2", text)
     text = _TS_NET_RE.sub("[tailnet-redacted]", text)
-    text = _BEARER_RE.sub(r"\1[redacted]", text)
+    text = _BEARER_RE.sub(r"\1<redacted>", text)
     if len(text) > max_len:
         text = text[: max_len - 3] + "..."
     return text
@@ -1016,9 +1018,13 @@ class GreeterStorage:
     def _row_to_trace_dict(row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)
         try:
-            data["detail"] = json.loads(data.get("detail_json") or "{}")
+            raw_detail = json.loads(data.get("detail_json") or "{}")
         except Exception:
-            data["detail"] = {}
+            raw_detail = {}
+        # 历史已入库记录在读取/导出时同样做二次脱敏，防止旧格式尾号残留
+        data["input_summary"] = sanitize_trace_text(data.get("input_summary"), 320)
+        data["decision_summary"] = sanitize_trace_text(data.get("decision_summary"), 400)
+        data["detail"] = _sanitize_trace_obj(raw_detail)
         data.pop("detail_json", None)
         return data
 
@@ -1083,39 +1089,47 @@ class GreeterStorage:
         }
 
     def export_model_traces_json(self, limit: int = 100) -> str:
-        """导出带模型分工边界说明的结构化脱敏 JSON 证据。"""
+        """导出带实际覆盖范围与模型分工边界说明的结构化脱敏 JSON 证据。"""
         traces = self.list_model_traces(limit=limit)
         summary = self.get_model_trace_summary(limit=limit)
+        covered_models = sorted(summary.get("by_model", {}).keys())
+        covered_tools = sorted({str(tr.get("tool_name") or "") for tr in traces if tr.get("tool_name")})
+        all_roles = [
+            {
+                "model": "MiniCPM-o-5.0",
+                "deployment": "松果 CAM o5-harness-rs -> 面壁云端全双工",
+                "role": "核心多模态理解、商品实物辨识、工具选择（lookup_catalog/get_shop_info/save_lead 联动 AgentHand 外呼/notify_owner/end_session）与防胡报价兜底决策",
+            },
+            {
+                "model": "MiniCPM-V-4.7-35B-A3B",
+                "deployment": "面壁 MAP API",
+                "role": "无文字新品拍照建档外观提取、纸质价目表 OCR 批量入库与视觉检索",
+            },
+            {
+                "model": "MiniCPM5-15B-A2.5B",
+                "deployment": "面壁 MAP API",
+                "role": "管理台模拟接待员对话、多款式列举与相似型号歧义追问",
+            },
+            {
+                "model": "YOLO11n",
+                "deployment": "松果 CAM 端侧 NPU（离线）",
+                "role": "仅作低功耗待机近距人形守门，不参与对话与商品决策",
+            },
+            {
+                "model": "VoxCPM2",
+                "deployment": "面壁 MAP API -> 本地 WAV 缓存",
+                "role": "仅作迎宾语与模拟接待的语音合成（TTS）通道，不参与决策",
+            },
+        ]
+        for role_item in all_roles:
+            role_item["observed_in_this_export"] = role_item["model"] in covered_models
         payload = {
             "exported_at": _now_iso(),
-            "privacy_notice": "手机号、邮箱、访客姓名及内网/凭证字段已自动脱敏。",
-            "model_architecture_roles": [
-                {
-                    "model": "MiniCPM-o-5.0",
-                    "deployment": "松果 CAM o5-harness-rs -> 面壁云端全双工",
-                    "role": "核心多模态理解、商品实物辨识、工具选择（lookup_catalog/save_lead/notify_owner）与防胡报价兜底决策",
-                },
-                {
-                    "model": "MiniCPM-V-4.7-35B-A3B",
-                    "deployment": "面壁 MAP API",
-                    "role": "无文字新品拍照建档外观提取、纸质价目表 OCR 批量入库与视觉检索",
-                },
-                {
-                    "model": "MiniCPM5-15B-A2.5B",
-                    "deployment": "面壁 MAP API",
-                    "role": "管理台模拟接待员对话、多款式列举与相似型号歧义追问",
-                },
-                {
-                    "model": "YOLO11n",
-                    "deployment": "松果 CAM 端侧 NPU（离线）",
-                    "role": "仅作低功耗待机近距人形守门，不参与对话与商品决策",
-                },
-                {
-                    "model": "VoxCPM2",
-                    "deployment": "面壁 MAP API -> 本地 WAV 缓存",
-                    "role": "仅作迎宾语与模拟接待的语音合成（TTS）通道，不参与决策",
-                },
-            ],
+            "privacy_notice": "手机号、邮箱、访客姓名、内网域名及通知目标/密钥已自动脱敏为掩码或 <redacted>。",
+            "scope_note": "本导出仅证明 covered_models 与 covered_tools 中实际出现的调用轨迹；未标记 observed_in_this_export 的系统配套模型需结合独立建库/模拟测试材料复核。",
+            "covered_models": covered_models,
+            "covered_tools": covered_tools,
+            "model_architecture_roles": all_roles,
             "summary": summary,
             "traces": traces,
         }
@@ -1125,22 +1139,33 @@ class GreeterStorage:
         """导出可直接贴入投稿说明的脱敏 Markdown 证据报告。"""
         traces = self.list_model_traces(limit=limit)
         summary = self.get_model_trace_summary(limit=limit)
+        covered_models = sorted(summary.get("by_model", {}).keys())
+        covered_tools = sorted({str(tr.get("tool_name") or "") for tr in traces if tr.get("tool_name")})
+        covered_models_text = "、".join(f"`{m}`" for m in covered_models) if covered_models else "无"
+        covered_tools_text = "、".join(f"`{t}`" for t in covered_tools) if covered_tools else "无"
+
+        def _obs(name: str) -> str:
+            return "本次导出已实测覆盖" if name in covered_models else "本次导出未触发（系统配套链路）"
+
         lines = [
             "# DeskGreeter 模型决策与工具调用追踪证据（已脱敏）",
             "",
             f"- 导出时间：`{_now_iso()}`",
             f"- 追踪条数：`{summary['total_traces']}`（其中 MiniCPM 理解/决策调用 `{summary['minicpm_decisions']}` 次，防胡报价/转人工兜底 `{summary['fallback_guards']}` 次，留资/通知触发 `{summary['lead_notify_calls']}` 次，本地商品库平均检索耗时 `{summary['avg_lookup_ms']} ms`）",
-            "- 隐私说明：访客姓名、联系方式、凭证与内网域名已自动脱敏，仅用于评审复核。",
+            f"- 本次导出实际覆盖模型：{covered_models_text}",
+            f"- 本次导出实际覆盖工具/阶段：{covered_tools_text}",
+            "- 口径说明：本文件仅代表本次导出时间窗内的真实调用记录；`save_lead` 内部自动联动 AgentHand 外呼通知，未在本次出现的模型/工具属配套链路，请勿跨文件表述为单份全覆盖。",
+            "- 隐私说明：访客姓名、联系方式、凭证、通知目标与内网域名已自动脱敏为掩码或 `<redacted>`，仅用于评审复核。",
             "",
             "## 模型职责与部署边界",
             "",
-            "| 模型 | 部署位置 | 职责边界 |",
-            "| --- | --- | --- |",
-            "| `MiniCPM-o-5.0` | 松果 CAM `o5-harness-rs` -> 面壁云端全双工 | 核心智能：实时视听理解、举物识别、自主 Function Call 与未定价转人工兜底 |",
-            "| `MiniCPM-V-4.7-35B-A3B` | 面壁 MAP API | 核心视觉建库：无文字新品拍照外观抽取与纸质价目表 OCR 建库 |",
-            "| `MiniCPM5-15B-A2.5B` | 面壁 MAP API | 模拟接待对话：相似型号歧义追问与多款式准确列举 |",
-            "| `YOLO11n` | 松果 CAM 端侧 NPU（离线） | 仅作待机近距人形守门，不参与商品与报价决策 |",
-            "| `VoxCPM2` | 面壁 MAP API -> 本地 WAV 缓存 | 仅作迎宾与模拟回复的语音合成通道，不参与决策 |",
+            "| 模型 | 部署位置 | 职责边界 | 本次导出状态 |",
+            "| --- | --- | --- | --- |",
+            f"| `MiniCPM-o-5.0` | 松果 CAM `o5-harness-rs` -> 面壁云端全双工 | 核心智能：实时视听理解、举物识别、自主 Function Call 与未定价转人工兜底 | {_obs('MiniCPM-o-5.0')} |",
+            f"| `MiniCPM-V-4.7-35B-A3B` | 面壁 MAP API | 核心视觉建库：无文字新品拍照外观抽取与纸质价目表 OCR 建库 | {_obs('MiniCPM-V-4.7-35B-A3B')} |",
+            f"| `MiniCPM5-15B-A2.5B` | 面壁 MAP API | 模拟接待对话：相似型号歧义追问与多款式准确列举 | {_obs('MiniCPM5-15B-A2.5B')} |",
+            f"| `YOLO11n` | 松果 CAM 端侧 NPU（离线） | 仅作待机近距人形守门，不参与商品与报价决策 | {_obs('YOLO11n')} |",
+            f"| `VoxCPM2` | 面壁 MAP API -> 本地 WAV 缓存 | 仅作迎宾与模拟回复的语音合成通道，不参与决策 | {_obs('VoxCPM2')} |",
             "",
             "## 最近调用轨迹（时间倒序）",
             "",

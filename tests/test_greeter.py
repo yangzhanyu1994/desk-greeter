@@ -825,8 +825,11 @@ class TestOcrImporter(unittest.TestCase):
             )
             self.assertTrue(ok, detail)
             self.assertEqual(ch, "agenthand")
-            # 脱敏校验：不得泄露完整号码与任何 token
+            # 脱敏校验：不得泄露完整号码、尾号或任何 token
             self.assertNotIn("13900009999", detail)
+            self.assertNotIn("9999", detail)
+            self.assertNotIn("<token:", detail)
+            self.assertIn("<redacted>", detail)
             self.assertNotIn("fresh_access_secret_tok", detail)
             self.assertEqual(len(seen_requests), 3)
             dial_payload = json.loads(seen_requests[-1][2])
@@ -1537,20 +1540,38 @@ class TestBoardAndBusyLock(unittest.TestCase):
                     self.assertGreaterEqual(tr_res["summary"]["minicpm_decisions"], 4)
                     self.assertGreaterEqual(tr_res["summary"]["fallback_guards"], 2)
 
-                    # 6. 验证 JSON / Markdown 导出内容且严禁泄露真实手机号或全名
+                    # 6. 验证历史 <token:***7845> 二次清洗及 JSON / Markdown 导出边界自洽
+                    st.add_model_trace(
+                        stage="o5_tool",
+                        model_name="MiniCPM-o-5.0",
+                        deployment="松果 CAM o5-harness-rs -> 云端全双工",
+                        tool_name="save_lead",
+                        input_summary="测试旧格式清洗",
+                        decision_summary="已通过 AgentHand 发起外呼 (<token:***7845>)",
+                        guardrail_flag="ok",
+                        detail={"notify_detail": "已通过 AgentHand 发起外呼 (<token:***7845>)"},
+                    )
                     with urllib.request.urlopen(f"{base}/api/traces/export.json", timeout=5) as resp:
                         raw_json = resp.read().decode("utf-8")
                     self.assertNotIn("13812345678", raw_json)
                     self.assertNotIn("陈大明", raw_json)
+                    self.assertNotIn("<token:", raw_json)
+                    self.assertNotIn("7845", raw_json)
+                    self.assertIn("<redacted>", raw_json)
                     self.assertIn("138****5678", raw_json)
                     self.assertIn("MiniCPM-o-5.0", raw_json)
                     self.assertIn("YOLO11n", raw_json)
                     self.assertIn("VoxCPM2", raw_json)
+                    parsed_export = json.loads(raw_json)
+                    self.assertIn("covered_models", parsed_export)
+                    self.assertIn("covered_tools", parsed_export)
 
                     with urllib.request.urlopen(f"{base}/api/traces/export.md", timeout=5) as resp:
                         raw_md = resp.read().decode("utf-8")
                     self.assertNotIn("13812345678", raw_md)
                     self.assertNotIn("陈大明", raw_md)
+                    self.assertNotIn("<token:", raw_md)
+                    self.assertIn("本次导出实际覆盖模型", raw_md)
                     self.assertIn("模型职责与部署边界", raw_md)
                     self.assertIn("fallback_unpriced", raw_md)
                     self.assertIn("AgentHand call_dial", raw_md)
