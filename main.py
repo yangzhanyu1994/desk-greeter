@@ -614,10 +614,22 @@ class DeskGreeterApp:
         if wav_path is None or not wav_path.is_file():
             return
         # MaixCAM2 无默认 ALSA 设备，必须优先指定 plughw:0,1，且同步播完并留出声卡释放缓冲再交接给 O5
+        t0 = time.monotonic()
         for args in ([aplay_bin, "-q", "-D", "plughw:0,1", str(wav_path)], [aplay_bin, "-q", str(wav_path)]):
             try:
                 proc = subprocess.run(args, capture_output=True, timeout=15)
                 if proc.returncode == 0:
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
+                    self.web_context.record_trace(
+                        stage="welcome_tts",
+                        model_name="VoxCPM2",
+                        deployment="面壁 MAP API -> 本地 WAV 缓存（仅语音合成）",
+                        tool_name="welcome_wav_play",
+                        input_summary=f"迎宾缓存 {wav_path.name}",
+                        decision_summary="本地播放迎宾语音并释放声卡（仅播报，不参与对话与商品决策）",
+                        guardrail_flag="aux_tts_channel",
+                        latency_ms=elapsed_ms,
+                    )
                     time.sleep(0.4)
                     return
             except Exception:
@@ -797,6 +809,16 @@ class DeskGreeterApp:
                         trigger = self.guard.process_detection(ratios, now)
                         if trigger is not None:
                             self._log(f"检测到近距访客停留，触发 O5: {trigger}")
+                            max_ratio = round(max(ratios), 3) if ratios else 0.0
+                            self.web_context.record_trace(
+                                stage="standby_guard",
+                                model_name="YOLO11n",
+                                deployment="松果 CAM 端侧 NPU（仅待机守门）",
+                                tool_name="person_trigger",
+                                input_summary=f"trigger={trigger}, max_box_ratio={max_ratio}",
+                                decision_summary="近距停留达标，移交摄像头与声卡启动 MiniCPM-o-5.0（不参与业务决策）",
+                                guardrail_flag="aux_standby_guard",
+                            )
                             self._run_o5_session(trigger, settings)
                             continue
                 elif not self._auto_wake_enabled:

@@ -40,6 +40,76 @@ _MODEL_TOKEN_RE = re.compile(r"^(?:[a-z]+\d+[a-z0-9]*|\d+[a-z]+[a-z0-9]*)$", re.
 # 防止 Excel/WPS 打开 CSV 时将公式前缀当做可执行表达式
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
+# 追踪日志脱敏正则（手机号、邮箱、Tailnet 域名、敏感凭证）
+_PHONE_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
+_LONG_DIGITS_RE = re.compile(r"(?<!\d)(\d{3})\d{4,8}(\d{2,4})(?!\d)")
+_EMAIL_RE = re.compile(r"([A-Za-z0-9._%+-]{1,2})[A-Za-z0-9._%+-]*@([A-Za-z0-9.-]+\.[A-Za-z]{2,})")
+_TS_NET_RE = re.compile(r"https?://[A-Za-z0-9.-]+\.ts\.net\S*", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(?i)(bearer\s+|token[\"':=\s]+|api[_-]?key[\"':=\s]+|secret[\"':=\s]+)([A-Za-z0-9._-]{6,})")
+_MAX_MODEL_TRACES = 300
+
+
+def mask_contact(value: str) -> str:
+    """对手机号、座机号、微信号或邮箱做不可逆脱敏。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    masked = _PHONE_RE.sub(r"\1****\2", text)
+    masked = _EMAIL_RE.sub(r"\1***@\2", masked)
+    if masked == text:
+        masked = _LONG_DIGITS_RE.sub(r"\1****\2", masked)
+    if masked == text and len(text) >= 4:
+        return text[:2] + "****" + text[-2:]
+    return masked
+
+
+def mask_visitor_name(value: str) -> str:
+    """保留访客姓氏并脱敏其余字符，降低公开展示隐私风险。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text in ("未留名访客", "未留名"):
+        return text
+    if len(text) == 1:
+        return text + "*"
+    return text[0] + "*" * min(len(text) - 1, 2)
+
+
+def sanitize_trace_text(value: Any, max_len: int = 400) -> str:
+    """清理追踪日志中的手机号、邮箱、内网域名与密钥片段。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    text = _PHONE_RE.sub(r"\1****\2", text)
+    text = _EMAIL_RE.sub(r"\1***@\2", text)
+    text = _TS_NET_RE.sub("[tailnet-redacted]", text)
+    text = _BEARER_RE.sub(r"\1[redacted]", text)
+    if len(text) > max_len:
+        text = text[: max_len - 3] + "..."
+    return text
+
+
+def _sanitize_trace_obj(obj: Any) -> Any:
+    """递归脱敏结构化追踪详情字典，剔除敏感键。"""
+    if isinstance(obj, dict):
+        cleaned: dict[str, Any] = {}
+        for k, v in obj.items():
+            kl = str(k).lower()
+            if any(s in kl for s in ("api_key", "apikey", "token", "secret", "password", "webhook_url")):
+                cleaned[str(k)] = "[redacted]"
+            elif kl in ("contact", "phone", "mobile", "number"):
+                cleaned[str(k)] = mask_contact(str(v or ""))
+            elif kl in ("visitor_name",):
+                cleaned[str(k)] = mask_visitor_name(str(v or ""))
+            else:
+                cleaned[str(k)] = _sanitize_trace_obj(v)
+        return cleaned
+    if isinstance(obj, list):
+        return [_sanitize_trace_obj(x) for x in obj[:20]]
+    if isinstance(obj, str):
+        return sanitize_trace_text(obj, max_len=300)
+    return obj
+
 # 库存状态规范化映射（统一为中文展示值）
 _STOCK_STATUS_MAP = {
     "in_stock": "在售",
@@ -191,12 +261,29 @@ class GreeterStorage:
                     FOREIGN KEY (session_id) REFERENCES visitor_sessions(id) ON DELETE SET NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS model_traces (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    stage TEXT NOT NULL DEFAULT '',
+                    model_name TEXT NOT NULL DEFAULT '',
+                    deployment TEXT NOT NULL DEFAULT '',
+                    tool_name TEXT NOT NULL DEFAULT '',
+                    input_summary TEXT NOT NULL DEFAULT '',
+                    decision_summary TEXT NOT NULL DEFAULT '',
+                    guardrail_flag TEXT NOT NULL DEFAULT 'ok',
+                    latency_ms REAL NOT NULL DEFAULT 0.0,
+                    candidates_count INTEGER NOT NULL DEFAULT 0,
+                    detail_json TEXT NOT NULL DEFAULT '{}'
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_catalog_enabled
                     ON catalog_items(enabled);
                 CREATE INDEX IF NOT EXISTS idx_sessions_started
                     ON visitor_sessions(started_at);
                 CREATE INDEX IF NOT EXISTS idx_leads_created
                     ON leads(created_at);
+                CREATE INDEX IF NOT EXISTS idx_model_traces_created
+                    ON model_traces(created_at);
                 """
             )
             # 平滑迁移旧库：若 catalog_items 缺少 image_path 列则自动补齐
@@ -860,3 +947,222 @@ class GreeterStorage:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(csv_text, encoding="utf-8")
         return csv_text
+
+    # ------------------------------------------------------------------
+    # 模型决策与工具调用追踪（脱敏持久化 + JSON/Markdown 证据导出）
+    # ------------------------------------------------------------------
+
+    def add_model_trace(
+        self,
+        *,
+        stage: str,
+        model_name: str,
+        deployment: str,
+        tool_name: str,
+        input_summary: str = "",
+        decision_summary: str = "",
+        guardrail_flag: str = "ok",
+        latency_ms: float = 0.0,
+        candidates_count: int = 0,
+        detail: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """写入一条自动脱敏的模型调用与工具决策追踪记录，并滚动保留最近 300 条。"""
+        now = _now_iso()
+        safe_detail = _sanitize_trace_obj(detail or {})
+        detail_json = json.dumps(safe_detail, ensure_ascii=False)
+        safe_latency = round(max(0.0, float(latency_ms or 0.0)), 2)
+        safe_candidates = max(0, int(candidates_count or 0))
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO model_traces
+                    (created_at, stage, model_name, deployment, tool_name,
+                     input_summary, decision_summary, guardrail_flag,
+                     latency_ms, candidates_count, detail_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    now,
+                    sanitize_trace_text(stage, 48),
+                    sanitize_trace_text(model_name, 80),
+                    sanitize_trace_text(deployment, 120),
+                    sanitize_trace_text(tool_name, 64),
+                    sanitize_trace_text(input_summary, 320),
+                    sanitize_trace_text(decision_summary, 400),
+                    sanitize_trace_text(guardrail_flag or "ok", 48),
+                    safe_latency,
+                    safe_candidates,
+                    detail_json,
+                ),
+            )
+            # 防止嵌入式板端长期运行撑大数据库，仅保留最近 N 条
+            self._conn.execute(
+                """
+                DELETE FROM model_traces
+                WHERE id NOT IN (
+                    SELECT id FROM model_traces ORDER BY id DESC LIMIT ?
+                )
+                """,
+                (_MAX_MODEL_TRACES,),
+            )
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM model_traces WHERE id = ?",
+                (cur.lastrowid,),
+            ).fetchone()
+            return self._row_to_trace_dict(row)
+
+    @staticmethod
+    def _row_to_trace_dict(row: sqlite3.Row) -> dict[str, Any]:
+        data = dict(row)
+        try:
+            data["detail"] = json.loads(data.get("detail_json") or "{}")
+        except Exception:
+            data["detail"] = {}
+        data.pop("detail_json", None)
+        return data
+
+    def list_model_traces(
+        self,
+        limit: int = 50,
+        model_filter: str = "",
+        stage_filter: str = "",
+    ) -> list[dict[str, Any]]:
+        """按时间倒序返回最近脱敏模型决策追踪记录。"""
+        safe_limit = max(1, min(int(limit), _MAX_MODEL_TRACES))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if model_filter.strip():
+            clauses.append("model_name LIKE ?")
+            params.append(f"%{model_filter.strip()}%")
+        if stage_filter.strip():
+            clauses.append("stage = ?")
+            params.append(stage_filter.strip())
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(safe_limit)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM model_traces {where_sql} ORDER BY id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+            return [self._row_to_trace_dict(r) for r in rows]
+
+    def get_model_trace_summary(self, limit: int = 200) -> dict[str, Any]:
+        """汇总最近追踪中的模型分布、检索耗时与防胡报价/外呼统计。"""
+        traces = self.list_model_traces(limit=limit)
+        by_model: dict[str, int] = {}
+        by_flag: dict[str, int] = {}
+        lookup_latencies: list[float] = []
+        minicpm_decisions = 0
+        fallback_guards = 0
+        lead_calls = 0
+
+        for tr in traces:
+            m = str(tr.get("model_name") or "unknown")
+            by_model[m] = by_model.get(m, 0) + 1
+            flag = str(tr.get("guardrail_flag") or "ok")
+            by_flag[flag] = by_flag.get(flag, 0) + 1
+            if "minicpm" in m.lower():
+                minicpm_decisions += 1
+            if flag in ("fallback_unpriced", "fallback_not_found", "vague_clarify", "guard_blocked"):
+                fallback_guards += 1
+            if str(tr.get("tool_name") or "") in ("save_lead", "notify_owner"):
+                lead_calls += 1
+            if str(tr.get("tool_name") or "") == "lookup_catalog" and float(tr.get("latency_ms") or 0) > 0:
+                lookup_latencies.append(float(tr["latency_ms"]))
+
+        avg_lookup_ms = round(sum(lookup_latencies) / len(lookup_latencies), 2) if lookup_latencies else 0.0
+        return {
+            "total_traces": len(traces),
+            "minicpm_decisions": minicpm_decisions,
+            "fallback_guards": fallback_guards,
+            "lead_notify_calls": lead_calls,
+            "avg_lookup_ms": avg_lookup_ms,
+            "by_model": by_model,
+            "by_guardrail_flag": by_flag,
+        }
+
+    def export_model_traces_json(self, limit: int = 100) -> str:
+        """导出带模型分工边界说明的结构化脱敏 JSON 证据。"""
+        traces = self.list_model_traces(limit=limit)
+        summary = self.get_model_trace_summary(limit=limit)
+        payload = {
+            "exported_at": _now_iso(),
+            "privacy_notice": "手机号、邮箱、访客姓名及内网/凭证字段已自动脱敏。",
+            "model_architecture_roles": [
+                {
+                    "model": "MiniCPM-o-5.0",
+                    "deployment": "松果 CAM o5-harness-rs -> 面壁云端全双工",
+                    "role": "核心多模态理解、商品实物辨识、工具选择（lookup_catalog/save_lead/notify_owner）与防胡报价兜底决策",
+                },
+                {
+                    "model": "MiniCPM-V-4.7-35B-A3B",
+                    "deployment": "面壁 MAP API",
+                    "role": "无文字新品拍照建档外观提取、纸质价目表 OCR 批量入库与视觉检索",
+                },
+                {
+                    "model": "MiniCPM5-15B-A2.5B",
+                    "deployment": "面壁 MAP API",
+                    "role": "管理台模拟接待员对话、多款式列举与相似型号歧义追问",
+                },
+                {
+                    "model": "YOLO11n",
+                    "deployment": "松果 CAM 端侧 NPU（离线）",
+                    "role": "仅作低功耗待机近距人形守门，不参与对话与商品决策",
+                },
+                {
+                    "model": "VoxCPM2",
+                    "deployment": "面壁 MAP API -> 本地 WAV 缓存",
+                    "role": "仅作迎宾语与模拟接待的语音合成（TTS）通道，不参与决策",
+                },
+            ],
+            "summary": summary,
+            "traces": traces,
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+
+    def export_model_traces_markdown(self, limit: int = 100) -> str:
+        """导出可直接贴入投稿说明的脱敏 Markdown 证据报告。"""
+        traces = self.list_model_traces(limit=limit)
+        summary = self.get_model_trace_summary(limit=limit)
+        lines = [
+            "# DeskGreeter 模型决策与工具调用追踪证据（已脱敏）",
+            "",
+            f"- 导出时间：`{_now_iso()}`",
+            f"- 追踪条数：`{summary['total_traces']}`（其中 MiniCPM 理解/决策调用 `{summary['minicpm_decisions']}` 次，防胡报价/转人工兜底 `{summary['fallback_guards']}` 次，留资/通知触发 `{summary['lead_notify_calls']}` 次，本地商品库平均检索耗时 `{summary['avg_lookup_ms']} ms`）",
+            "- 隐私说明：访客姓名、联系方式、凭证与内网域名已自动脱敏，仅用于评审复核。",
+            "",
+            "## 模型职责与部署边界",
+            "",
+            "| 模型 | 部署位置 | 职责边界 |",
+            "| --- | --- | --- |",
+            "| `MiniCPM-o-5.0` | 松果 CAM `o5-harness-rs` -> 面壁云端全双工 | 核心智能：实时视听理解、举物识别、自主 Function Call 与未定价转人工兜底 |",
+            "| `MiniCPM-V-4.7-35B-A3B` | 面壁 MAP API | 核心视觉建库：无文字新品拍照外观抽取与纸质价目表 OCR 建库 |",
+            "| `MiniCPM5-15B-A2.5B` | 面壁 MAP API | 模拟接待对话：相似型号歧义追问与多款式准确列举 |",
+            "| `YOLO11n` | 松果 CAM 端侧 NPU（离线） | 仅作待机近距人形守门，不参与商品与报价决策 |",
+            "| `VoxCPM2` | 面壁 MAP API -> 本地 WAV 缓存 | 仅作迎宾与模拟回复的语音合成通道，不参与决策 |",
+            "",
+            "## 最近调用轨迹（时间倒序）",
+            "",
+            "| 时间 | 模型 | 部署位置 | 工具/阶段 | 脱敏入参 | 决策与兜底结果 | 标记 | 耗时(ms) |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        if not traces:
+            lines.append("| - | - | - | - | - | 暂无记录（执行一次问价、留资或拍照上新后自动生成） | - | - |")
+        else:
+            for tr in traces:
+                def _esc(val: Any) -> str:
+                    return str(val or "").replace("|", "\\|").replace("\n", " ")
+
+                lines.append(
+                    f"| {_esc(tr.get('created_at'))} "
+                    f"| `{_esc(tr.get('model_name'))}` "
+                    f"| {_esc(tr.get('deployment'))} "
+                    f"| `{_esc(tr.get('tool_name'))}` "
+                    f"| {_esc(tr.get('input_summary'))} "
+                    f"| {_esc(tr.get('decision_summary'))} "
+                    f"| `{_esc(tr.get('guardrail_flag'))}` "
+                    f"| {tr.get('latency_ms', 0)} |"
+                )
+        lines.append("")
+        return "\n".join(lines)

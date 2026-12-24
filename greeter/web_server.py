@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from greeter import ocr_importer
+from greeter import ocr_importer, storage as storage_mod
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8088
@@ -692,6 +692,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 <div class="container">
   <div class="tabs">
     <button class="tab-btn active" data-tab="dashboard">今日看板</button>
+    <button class="tab-btn" data-tab="traces">模型决策日志</button>
     <button class="tab-btn" data-tab="shop">店铺与预设</button>
     <button class="tab-btn" data-tab="catalog">商品与 OCR</button>
     <button class="tab-btn" data-tab="notify">通知与硬件</button>
@@ -802,6 +803,63 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           </thead>
           <tbody id="sessionsTbody">
             <tr><td colspan="5" style="color:#64748b">暂无接待记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- 模型决策日志（供评审复核与 3-5 秒录屏取证） -->
+  <section id="tab-traces" class="panel">
+    <div class="card">
+      <h2>模型分工与实时决策追踪</h2>
+      <div class="hint" style="margin-top:0;margin-bottom:10px;">
+        <strong>核心智能决策：</strong><code>MiniCPM-o-5.0</code>（云端全双工视听 + Function Call）、<code>MiniCPM-V-4.7-35B-A3B</code>（MAP API 拍照建档 / 价目表 OCR）、<code>MiniCPM5-15B-A2.5B</code>（模拟接待歧义追问）。<br>
+        <strong>辅助通道（不参与业务决策）：</strong><code>YOLO11n</code>（松果 CAM 端侧 NPU 离线人形守门）、<code>VoxCPM2</code>（MAP API 迎宾语音合成）。
+      </div>
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">MiniCPM 决策调用</div>
+          <div class="stat-val" id="traceMiniCpmCount">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">防胡报价 / 转人工兜底</div>
+          <div class="stat-val" id="traceFallbackCount">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">留资 / 外呼触发</div>
+          <div class="stat-val" id="traceLeadCount">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">本地检索平均耗时</div>
+          <div class="stat-val" id="traceAvgLookupMs">0 ms</div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="btnRefreshTraces">刷新日志</button>
+        <button class="btn" id="btnToggleTracePoll">自动刷新：开启 (3s)</button>
+        <a class="btn btn-primary" href="/api/traces/export.json" download="desk_greeter_model_traces.json">导出脱敏 JSON</a>
+        <a class="btn btn-gold" href="/api/traces/export.md" download="desk_greeter_model_traces.md">导出脱敏 Markdown</a>
+      </div>
+      <div class="hint" id="traceStatusHint">展示最近 50 条已自动脱敏的模型调用、SQLite 检索、防胡报价兜底与 AgentHand 外呼轨迹。</div>
+    </div>
+
+    <div class="card">
+      <h2>实时调用轨迹（最新在前）</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>模型与部署位置</th>
+              <th>工具 / 阶段</th>
+              <th>脱敏入参</th>
+              <th>决策与兜底判定</th>
+              <th>耗时</th>
+            </tr>
+          </thead>
+          <tbody id="tracesBody">
+            <tr><td colspan="6" style="text-align:center;color:var(--muted);">暂无调用轨迹，发起一次举物问价、留资或拍照上新后将实时显示</td></tr>
           </tbody>
         </table>
       </div>
@@ -1140,6 +1198,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 (function() {
   var state = { settings: {}, presets: [], catalog: [], leads: [], sessions: [] };
   var pendingOcrItems = [];
+  var traceAutoPoll = true;
+  var tracePollTimer = null;
 
   function $(id) { return document.getElementById(id); }
 
@@ -1182,6 +1242,9 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         var panels = document.querySelectorAll('.panel');
         for (var k = 0; k < panels.length; k++) panels[k].classList.remove('active');
         $('tab-' + target).classList.add('active');
+        if (target === 'traces') {
+          loadTraces();
+        }
       });
     }
   }
@@ -1427,6 +1490,62 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  function renderTraces(data) {
+    var summary = (data && data.summary) || {};
+    var traces = (data && data.traces) || [];
+    if ($('traceMiniCpmCount')) $('traceMiniCpmCount').textContent = summary.minicpm_decisions || 0;
+    if ($('traceFallbackCount')) $('traceFallbackCount').textContent = summary.fallback_guards || 0;
+    if ($('traceLeadCount')) $('traceLeadCount').textContent = summary.lead_notify_calls || 0;
+    if ($('traceAvgLookupMs')) $('traceAvgLookupMs').textContent = (summary.avg_lookup_ms || 0) + ' ms';
+    var tb = $('tracesBody');
+    if (!tb) return;
+    if (!traces.length) {
+      tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">暂无调用轨迹，发起一次举物问价、留资或拍照上新后将实时显示</td></tr>';
+      return;
+    }
+    var flagLabels = {
+      exact_model_match: { text: '型号硬约束命中', cls: 'ok' },
+      catalog_matched: { text: '商品库命中', cls: 'ok' },
+      fallback_unpriced: { text: '未定价转人工兜底', cls: 'warn' },
+      fallback_not_found: { text: '无记录拒胡报', cls: 'warn' },
+      vague_clarify: { text: '防盲猜引导拿近', cls: 'warn' },
+      guard_blocked: { text: '防误挂断拦截', cls: 'warn' },
+      lead_notified: { text: '留资已触达老板', cls: 'ok' },
+      lead_saved: { text: '已留资待人工跟进', cls: 'warn' },
+      vision_cataloged: { text: '视觉特征已建档', cls: 'ok' },
+      aux_standby_guard: { text: '端侧离线守门', cls: '' },
+      aux_tts_channel: { text: '语音合成通道', cls: '' },
+      error: { text: '调用失败', cls: 'err' },
+      ok: { text: '完成', cls: 'ok' }
+    };
+    var html = '';
+    for (var i = 0; i < traces.length; i++) {
+      var tr = traces[i];
+      var fInfo = flagLabels[tr.guardrail_flag] || { text: tr.guardrail_flag || 'ok', cls: '' };
+      var ts = String(tr.created_at || '').replace('T', ' ').slice(5);
+      html += '<tr>' +
+        '<td style="white-space:nowrap;font-size:12px;">' + escapeHtml(ts) + '</td>' +
+        '<td><div style="font-weight:600;font-size:12px;">' + escapeHtml(tr.model_name || '') + '</div>' +
+        '<div style="font-size:11px;color:var(--muted);">' + escapeHtml(tr.deployment || '') + '</div></td>' +
+        '<td><code style="font-size:12px;">' + escapeHtml(tr.tool_name || tr.stage || '') + '</code></td>' +
+        '<td style="max-width:220px;word-break:break-word;font-size:12px;">' + escapeHtml(tr.input_summary || '-') + '</td>' +
+        '<td style="max-width:280px;word-break:break-word;font-size:12px;">' +
+        '<span class="tag ' + fInfo.cls + '" style="margin-right:6px;">' + escapeHtml(fInfo.text) + '</span>' +
+        escapeHtml(tr.decision_summary || '') + '</td>' +
+        '<td style="white-space:nowrap;font-size:12px;">' + escapeHtml(String(tr.latency_ms || 0)) + ' ms</td>' +
+        '</tr>';
+    }
+    tb.innerHTML = html;
+  }
+
+  function loadTraces() {
+    return apiJson('/api/traces?limit=50').then(function(data) {
+      renderTraces(data);
+    }).catch(function(e) {
+      if ($('traceStatusHint')) $('traceStatusHint').textContent = '加载追踪日志失败: ' + e.message;
+    });
+  }
+
   function loadState() {
     return apiJson('/api/state').then(function(data) {
       state = data;
@@ -1557,6 +1676,22 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     bindTabs();
     bindSliders();
     $('btnRefresh').addEventListener('click', loadState);
+    if ($('btnRefreshTraces')) {
+      $('btnRefreshTraces').addEventListener('click', loadTraces);
+    }
+    if ($('btnToggleTracePoll')) {
+      $('btnToggleTracePoll').addEventListener('click', function() {
+        traceAutoPoll = !traceAutoPoll;
+        this.textContent = traceAutoPoll ? '自动刷新：开启 (3s)' : '自动刷新：已暂停';
+        if (traceAutoPoll) loadTraces();
+      });
+    }
+    tracePollTimer = setInterval(function() {
+      var panel = $('tab-traces');
+      if (traceAutoPoll && panel && panel.classList.contains('active')) {
+        loadTraces();
+      }
+    }, 3000);
     $('btnSaveShop').addEventListener('click', saveSettings);
     $('btnSaveNotify').addEventListener('click', saveSettings);
     $('btnSaveHardware').addEventListener('click', saveSettings);
@@ -2394,6 +2529,19 @@ def _is_too_vague_lookup(query: str) -> bool:
     return bool(parts) and all(p in _VAGUE_LOOKUP_TERMS for p in parts)
 
 
+def _is_unpriced_item(item: Dict[str, Any]) -> bool:
+    """判断商品是否属于未定价/定制待确认项，触发防胡报价转人工兜底。"""
+    price = str(item.get("price") or "").strip()
+    stock = str(item.get("stock_status") or "").strip()
+    if not price:
+        return True
+    if any(k in price for k in ("待确认", "未定价", "面议", "咨询", "待定", "定制")):
+        return True
+    if stock == "待确认" and not re.search(r"\d", price):
+        return True
+    return False
+
+
 def _search_catalog_from_speech(storage: Any, message: str, limit: int = 12) -> List[Dict[str, Any]]:
     """从顾客自然口语中清洗问句套话并检索商品库，优先精确型号与品类词。"""
     text = str(message or "").strip()
@@ -2866,6 +3014,39 @@ class WebAppContext:
             return bool(res.get("ok")), str(res.get("channel", target_channel)), str(res.get("detail", ""))
         return bool(res), target_channel, ""
 
+    def record_trace(
+        self,
+        *,
+        stage: str,
+        model_name: str,
+        deployment: str,
+        tool_name: str,
+        input_summary: str = "",
+        decision_summary: str = "",
+        guardrail_flag: str = "ok",
+        latency_ms: float = 0.0,
+        candidates_count: int = 0,
+        detail: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """安全写入脱敏模型决策追踪，异常不影响主业务流程。"""
+        if not hasattr(self.storage, "add_model_trace"):
+            return
+        try:
+            self.storage.add_model_trace(
+                stage=stage,
+                model_name=model_name,
+                deployment=deployment,
+                tool_name=tool_name,
+                input_summary=input_summary,
+                decision_summary=decision_summary,
+                guardrail_flag=guardrail_flag,
+                latency_ms=latency_ms,
+                candidates_count=candidates_count,
+                detail=detail or {},
+            )
+        except Exception:
+            pass
+
 
 def _make_handler_class(ctx: WebAppContext):
     """生成绑定上下文的 BaseHTTPRequestHandler 子类。"""
@@ -3045,6 +3226,63 @@ def _make_handler_class(ctx: WebAppContext):
                     )
                     return
 
+                if path == "/api/traces":
+                    limit_raw = (qs.get("limit") or ["50"])[0].strip()
+                    limit_val = int(limit_raw) if limit_raw.isdigit() else 50
+                    model_filter = (qs.get("model") or [""])[0].strip()
+                    stage_filter = (qs.get("stage") or [""])[0].strip()
+                    traces = (
+                        ctx.storage.list_model_traces(
+                            limit=limit_val,
+                            model_filter=model_filter,
+                            stage_filter=stage_filter,
+                        )
+                        if hasattr(ctx.storage, "list_model_traces")
+                        else []
+                    )
+                    summary = (
+                        ctx.storage.get_model_trace_summary(limit=200)
+                        if hasattr(ctx.storage, "get_model_trace_summary")
+                        else {}
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "count": len(traces), "summary": summary, "traces": traces},
+                    )
+                    return
+
+                if path == "/api/traces/export.json":
+                    payload_text = (
+                        ctx.storage.export_model_traces_json(limit=100)
+                        if hasattr(ctx.storage, "export_model_traces_json")
+                        else "{}"
+                    )
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        payload_text.encode("utf-8"),
+                        "application/json; charset=utf-8",
+                        extra_headers={
+                            "Content-Disposition": 'attachment; filename="desk_greeter_model_traces.json"',
+                        },
+                    )
+                    return
+
+                if path == "/api/traces/export.md":
+                    md_text = (
+                        ctx.storage.export_model_traces_markdown(limit=100)
+                        if hasattr(ctx.storage, "export_model_traces_markdown")
+                        else "# 暂无追踪日志\n"
+                    )
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        md_text.encode("utf-8"),
+                        "text/markdown; charset=utf-8",
+                        extra_headers={
+                            "Content-Disposition": 'attachment; filename="desk_greeter_model_traces.md"',
+                        },
+                    )
+                    return
+
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
             except Exception as exc:
                 self._handle_error(exc)
@@ -3112,6 +3350,7 @@ def _make_handler_class(ctx: WebAppContext):
                     if auto_save:
                         _extract_catalog_image_bytes(img_b64)
 
+                    t0 = time.monotonic()
                     desc_res = ocr_importer.describe_product_from_image(
                         image_base64=img_b64,
                         note=note,
@@ -3119,7 +3358,18 @@ def _make_handler_class(ctx: WebAppContext):
                         base_url=base_url,
                         model=model,
                     )
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
                     if not desc_res.get("ok") or not desc_res.get("item"):
+                        ctx.record_trace(
+                            stage="vision_quick_add",
+                            model_name=str(desc_res.get("model") or model or ocr_importer.DEFAULT_OCR_MODEL),
+                            deployment="面壁 MAP API",
+                            tool_name="describe_product_from_image",
+                            input_summary=f"拍照说价 note={note or '(无口述)'}",
+                            decision_summary=f"识别失败: {desc_res.get('error', 'unknown')}",
+                            guardrail_flag="error",
+                            latency_ms=elapsed_ms,
+                        )
                         self._send_json(HTTPStatus.BAD_REQUEST, desc_res)
                         return
 
@@ -3143,6 +3393,18 @@ def _make_handler_class(ctx: WebAppContext):
                             if isinstance(updated, dict):
                                 item.update(updated)
                         item = ctx.attach_image_url(item)
+                    ctx.record_trace(
+                        stage="vision_quick_add",
+                        model_name=str(desc_res.get("model") or model or ocr_importer.DEFAULT_OCR_MODEL),
+                        deployment="面壁 MAP API",
+                        tool_name="describe_product_from_image",
+                        input_summary=f"拍照说价 note={note or '(无口述)'}",
+                        decision_summary=f"提取品名「{item.get('name', '')}」价格「{item.get('price', '待确认')}」{'并入库 #' + str(item_id) if saved else '（预览未入库）'}",
+                        guardrail_flag="fallback_unpriced" if _is_unpriced_item(item) else "vision_cataloged",
+                        latency_ms=elapsed_ms,
+                        candidates_count=1,
+                        detail={"item_id": item_id, "name": item.get("name", ""), "price": item.get("price", ""), "saved": saved},
+                    )
                     self._send_json(
                         HTTPStatus.OK,
                         {
@@ -3178,6 +3440,7 @@ def _make_handler_class(ctx: WebAppContext):
                     )
                     model = str(body.get("model") or raw_settings.get("ocr_model") or "").strip() or None
 
+                    t0 = time.monotonic()
                     desc_res = ocr_importer.describe_product_from_image(
                         image_base64=img_b64,
                         note=note,
@@ -3186,15 +3449,46 @@ def _make_handler_class(ctx: WebAppContext):
                         model=model,
                     )
                     if not desc_res.get("ok") or not desc_res.get("item"):
+                        ctx.record_trace(
+                            stage="sim_vision",
+                            model_name=str(desc_res.get("model") or model or ocr_importer.DEFAULT_OCR_MODEL),
+                            deployment="面壁 MAP API",
+                            tool_name="visual_lookup",
+                            input_summary=f"视觉问价 note={note or '(仅拍照)'}",
+                            decision_summary=f"识别失败: {desc_res.get('error', 'unknown')}",
+                            guardrail_flag="error",
+                            latency_ms=(time.monotonic() - t0) * 1000.0,
+                        )
                         self._send_json(HTTPStatus.BAD_REQUEST, desc_res)
                         return
 
                     rec = dict(desc_res["item"])
                     matched_raw, search_terms = _match_catalog_from_vision(ctx.storage, rec, limit=5)
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
                     items = [ctx.attach_image_url(it) for it in matched_raw]
                     if items:
                         ctx.set_last_matched_item(items[0])
                     reply = _build_simulated_reply(rec, items)
+                    v_flag = (
+                        "fallback_not_found"
+                        if not items
+                        else ("fallback_unpriced" if _is_unpriced_item(items[0]) else "catalog_matched")
+                    )
+                    ctx.record_trace(
+                        stage="sim_vision",
+                        model_name=str(desc_res.get("model") or model or ocr_importer.DEFAULT_OCR_MODEL),
+                        deployment="面壁 MAP API",
+                        tool_name="visual_lookup",
+                        input_summary=f"识别词={rec.get('name', '')} / 检索词={','.join(search_terms[:4])}",
+                        decision_summary=(
+                            f"命中 {len(items)} 款，首选「{items[0].get('name', '')}」({items[0].get('price', '待确认')})"
+                            if items
+                            else "视觉识别后未在商品库命中，触发防胡报价转人工兜底"
+                        ),
+                        guardrail_flag=v_flag,
+                        latency_ms=elapsed_ms,
+                        candidates_count=len(items),
+                    )
                     self._send_json(
                         HTTPStatus.OK,
                         {
@@ -3233,18 +3527,40 @@ def _make_handler_class(ctx: WebAppContext):
                         or os.environ.get("MODELBEST_BASE_URL")
                     )
                     tts_model = str(body.get("model") or "").strip() or None
+                    t0 = time.monotonic()
                     tts_res = ocr_importer.synthesize_speech_wav(
                         text=text,
                         api_key=api_key,
                         base_url=base_url,
                         model=tts_model,
                     )
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
                     if not tts_res.get("ok") or not tts_res.get("audio_bytes"):
+                        ctx.record_trace(
+                            stage="sim_tts",
+                            model_name=str(tts_model or "VoxCPM2"),
+                            deployment="面壁 MAP API（仅语音合成通道）",
+                            tool_name="synthesize_speech_wav",
+                            input_summary=f"文本长度 {len(text)} 字",
+                            decision_summary=f"合成失败: {tts_res.get('error', 'unknown')}",
+                            guardrail_flag="error",
+                            latency_ms=elapsed_ms,
+                        )
                         self._send_json(
                             HTTPStatus.BAD_REQUEST,
                             {"ok": False, "error": tts_res.get("error") or "语音合成失败"},
                         )
                         return
+                    ctx.record_trace(
+                        stage="sim_tts",
+                        model_name=str(tts_model or "VoxCPM2"),
+                        deployment="面壁 MAP API（仅语音合成通道）",
+                        tool_name="synthesize_speech_wav",
+                        input_summary=f"文本长度 {len(text)} 字",
+                        decision_summary=f"已合成 WAV 语音 {len(tts_res['audio_bytes'])} 字节（仅播报，不参与决策）",
+                        guardrail_flag="aux_tts_channel",
+                        latency_ms=elapsed_ms,
+                    )
                     self._send_bytes(HTTPStatus.OK, tts_res["audio_bytes"], "audio/wav")
                     return
 
@@ -3304,6 +3620,7 @@ def _make_handler_class(ctx: WebAppContext):
                     if items:
                         ctx.set_last_matched_item(items[0])
 
+                    t0_chat = time.monotonic()
                     chat_res = ocr_importer.chat_reception_reply(
                         user_text=message or "顾客举起了画面中的这件商品，请根据商品库如实介绍和报价。",
                         shop_info=raw_settings,
@@ -3314,6 +3631,7 @@ def _make_handler_class(ctx: WebAppContext):
                         base_url=base_url,
                         model=chat_model,
                     )
+                    chat_elapsed_ms = (time.monotonic() - t0_chat) * 1000.0
                     fallback = False
                     if chat_res.get("ok") and chat_res.get("reply"):
                         reply = str(chat_res["reply"])
@@ -3322,6 +3640,24 @@ def _make_handler_class(ctx: WebAppContext):
                         fallback = True
                         used_chat_model = "local-fallback"
                         reply = _build_simulated_reply(recognized, items)
+                    ctx.record_trace(
+                        stage="sim_chat",
+                        model_name=used_chat_model or ocr_importer.DEFAULT_CHAT_MODEL,
+                        deployment="面壁 MAP API" if not fallback else "本地规则兜底",
+                        tool_name="chat_reception_reply",
+                        input_summary=f"问句={message or '(视觉拍照)'}" + (f" / 视觉={used_vision_model}" if used_vision_model else ""),
+                        decision_summary=(
+                            f"结合 SQLite {len(items)} 条候选生成答复"
+                            + (f"（首选 {items[0].get('name', '')} {items[0].get('price', '')}）" if items else "（未命中商品，防胡报价兜底）")
+                        ),
+                        guardrail_flag=(
+                            "fallback_not_found"
+                            if not items
+                            else ("fallback_unpriced" if _is_unpriced_item(items[0]) else "catalog_matched")
+                        ),
+                        latency_ms=chat_elapsed_ms,
+                        candidates_count=len(items),
+                    )
 
                     self._send_json(
                         HTTPStatus.OK,
@@ -3358,18 +3694,42 @@ def _make_handler_class(ctx: WebAppContext):
                         or os.environ.get("MODELBEST_BASE_URL")
                     )
                     model = str(body.get("model") or raw_settings.get("ocr_model") or "").strip() or None
+                    t0 = time.monotonic()
                     ocr_res = ocr_importer.import_catalog_from_image(
                         image_base64=img_b64,
                         api_key=api_key,
                         base_url=base_url,
                         model=model,
                     )
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
                     if not ocr_res.get("ok"):
+                        ctx.record_trace(
+                            stage="vision_ocr",
+                            model_name=str(ocr_res.get("model") or model or ocr_importer.DEFAULT_OCR_MODEL),
+                            deployment="面壁 MAP API",
+                            tool_name="import_catalog_from_image",
+                            input_summary="纸质价目表 OCR 批量建库",
+                            decision_summary=f"OCR 解析失败: {ocr_res.get('error', 'unknown')}",
+                            guardrail_flag="error",
+                            latency_ms=elapsed_ms,
+                        )
                         self._send_json(HTTPStatus.BAD_REQUEST, ocr_res)
                         return
+                    unpriced_cnt = sum(1 for it in ocr_res.get("items", []) if _is_unpriced_item(it))
                     if body.get("save"):
                         ids = [ctx.save_catalog_item(it) for it in ocr_res["items"]]
                         ocr_res["saved_ids"] = ids
+                    ctx.record_trace(
+                        stage="vision_ocr",
+                        model_name=str(ocr_res.get("model") or model or ocr_importer.DEFAULT_OCR_MODEL),
+                        deployment="面壁 MAP API",
+                        tool_name="import_catalog_from_image",
+                        input_summary=f"价目表 OCR（自动入库={'是' if body.get('save') else '否'}）",
+                        decision_summary=f"解析 {len(ocr_res.get('items', []))} 款商品，其中 {unpriced_cnt} 款无标价已强制标「待确认」",
+                        guardrail_flag="fallback_unpriced" if unpriced_cnt > 0 else "vision_cataloged",
+                        latency_ms=elapsed_ms,
+                        candidates_count=len(ocr_res.get("items", [])),
+                    )
                     self._send_json(HTTPStatus.OK, ocr_res)
                     return
 
@@ -3404,9 +3764,23 @@ def _make_handler_class(ctx: WebAppContext):
 
                 # ---------------- 5 个 O5 HTTP 工具端点 ----------------
                 if path == "/api/tools/lookup_catalog":
+                    t0 = time.monotonic()
                     body = self._read_json()
                     query = str(body.get("query") or "").strip()
                     if query and _is_too_vague_lookup(query):
+                        elapsed_ms = (time.monotonic() - t0) * 1000.0
+                        ctx.record_trace(
+                            stage="o5_tool_call",
+                            model_name="MiniCPM-o-5.0",
+                            deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                            tool_name="lookup_catalog",
+                            input_summary=f"query={query}",
+                            decision_summary="拦截过宽泛查询词，要求 MiniCPM-o-5.0 先语音引导顾客拿近看清品名/型号，禁止盲猜",
+                            guardrail_flag="vague_clarify",
+                            latency_ms=elapsed_ms,
+                            candidates_count=0,
+                            detail={"query": query, "reason": "too_vague"},
+                        )
                         self._send_json(
                             HTTPStatus.OK,
                             {
@@ -3418,6 +3792,7 @@ def _make_handler_class(ctx: WebAppContext):
                             },
                         )
                         return
+                    model_tokens: List[str] = []
                     if query:
                         raw_items = ctx.storage.search_catalog(query, limit=10)
                         model_tokens = [
@@ -3454,7 +3829,9 @@ def _make_handler_class(ctx: WebAppContext):
                                 raw_items = merged_hits[:10]
                     else:
                         raw_items = ctx.list_catalog()
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
                     items = [ctx.attach_image_url(it) for it in raw_items]
+                    unpriced_top = bool(items) and _is_unpriced_item(items[0])
                     if items:
                         ctx.set_last_matched_item(items[0])
                         if callable(ctx.on_catalog_matched):
@@ -3462,6 +3839,38 @@ def _make_handler_class(ctx: WebAppContext):
                                 ctx.on_catalog_matched(items[0])
                             except Exception:
                                 pass
+                    if not items:
+                        g_flag = "fallback_not_found"
+                        dec_summary = f"SQLite 0 候选（{elapsed_ms:.2f} ms）-> 触发防胡报价兜底，禁止编造价格，引导留资或扫码转人工"
+                        note_text = "未找到对应商品。若是因为画面模糊、太远或太近没看清，请先语音提示顾客把商品拿近一点或放远一点再确认；若已看清仍查不到，请勿猜测价格，应引导扫码联系老板确认。"
+                    elif unpriced_top:
+                        g_flag = "fallback_unpriced"
+                        dec_summary = f"命中「{items[0].get('name', '')}」但价格为「{items[0].get('price') or '未定价'}」-> 触发未定价转人工兜底，严禁胡报价"
+                        note_text = "该商品在库中为未定价/待确认或定制项，严禁猜测或编造价格！请直接告知顾客需店长核算准确报价，并引导留下姓名与联系方式（调用 save_lead）转人工跟进。"
+                    else:
+                        g_flag = "exact_model_match" if model_tokens else "catalog_matched"
+                        model_hint = f"型号硬约束({','.join(t.upper() for t in model_tokens)}) · " if model_tokens else ""
+                        dec_summary = f"{model_hint}SQLite 命中 {len(items)} 候选，首选「{items[0].get('name', '')}」({items[0].get('price', '')})"
+                        note_text = "请严格按数据库价格与库存答复，并核对商品名称与外观特征（highlights）是否与当前镜头最新实物一致；若不符或没看清，请提示顾客拿近/放远一点并用新外观词重查，禁止硬套第一条。"
+                    ctx.record_trace(
+                        stage="o5_tool_call",
+                        model_name="MiniCPM-o-5.0",
+                        deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                        tool_name="lookup_catalog",
+                        input_summary=f"query={query or '(全量目录)'}",
+                        decision_summary=dec_summary,
+                        guardrail_flag=g_flag,
+                        latency_ms=elapsed_ms,
+                        candidates_count=len(items),
+                        detail={
+                            "query": query,
+                            "model_tokens": model_tokens,
+                            "top_candidates": [
+                                {"id": it.get("id"), "name": it.get("name"), "price": it.get("price"), "stock": it.get("stock_status")}
+                                for it in items[:3]
+                            ],
+                        },
+                    )
                     self._send_json(
                         HTTPStatus.OK,
                         {
@@ -3469,14 +3878,13 @@ def _make_handler_class(ctx: WebAppContext):
                             "query": query,
                             "count": len(items),
                             "items": items[:10],
-                            "note": "未找到对应商品。若是因为画面模糊、太远或太近没看清，请先语音提示顾客把商品拿近一点或放远一点再确认；若已看清仍查不到，请勿猜测价格，应引导扫码联系老板确认。"
-                            if not items
-                            else "请严格按数据库价格与库存答复，并核对商品名称与外观特征（highlights）是否与当前镜头最新实物一致；若不符或没看清，请提示顾客拿近/放远一点并用新外观词重查，禁止硬套第一条。",
+                            "note": note_text,
                         },
                     )
                     return
 
                 if path == "/api/tools/get_shop_info":
+                    t0 = time.monotonic()
                     _ = self._read_json()
                     s = ctx.get_raw_settings()
                     info = {
@@ -3494,10 +3902,21 @@ def _make_handler_class(ctx: WebAppContext):
                         "faq": s.get("faq", ""),
                         "has_owner_qr": ctx.qr_path.is_file(),
                     }
+                    ctx.record_trace(
+                        stage="o5_tool_call",
+                        model_name="MiniCPM-o-5.0",
+                        deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                        tool_name="get_shop_info",
+                        input_summary="查询门店基础信息",
+                        decision_summary=f"返回门店「{info.get('shop_name') or '默认门店'}」营业状态「{info.get('shop_status')}」与 FAQ",
+                        guardrail_flag="ok",
+                        latency_ms=(time.monotonic() - t0) * 1000.0,
+                    )
                     self._send_json(HTTPStatus.OK, {"ok": True, "shop": info})
                     return
 
                 if path == "/api/tools/save_lead":
+                    t0 = time.monotonic()
                     body = self._read_json()
                     visitor_name = str(body.get("visitor_name") or "").strip()
                     contact = str(body.get("contact") or "").strip()
@@ -3527,6 +3946,37 @@ def _make_handler_class(ctx: WebAppContext):
                         ctx.storage.update_lead_notification(lead_id, ok, ch)
                     elif hasattr(ctx.storage, "mark_lead_notified"):
                         ctx.storage.mark_lead_notified(lead_id, ok, ch)
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
+                    masked_name = (
+                        storage_mod.mask_visitor_name(visitor_name or "未留名访客")
+                        if hasattr(storage_mod, "mask_visitor_name")
+                        else "访客*"
+                    )
+                    masked_contact = (
+                        storage_mod.mask_contact(contact)
+                        if hasattr(storage_mod, "mask_contact")
+                        else ""
+                    )
+                    channel_desc = "AgentHand call_dial AI外呼" if ch == "agenthand" else f"{ch} 推送"
+                    ctx.record_trace(
+                        stage="o5_tool_call",
+                        model_name="MiniCPM-o-5.0",
+                        deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                        tool_name="save_lead",
+                        input_summary=f"visitor={masked_name}, contact={masked_contact or '无'}, urgency={urgency}, intent={intent[:40]}",
+                        decision_summary=f"留资 #{lead_id} 已入 SQLite · {channel_desc}{'成功' if ok else '未触发(' + detail[:40] + ')'}",
+                        guardrail_flag="lead_notified" if ok else "lead_saved",
+                        latency_ms=elapsed_ms,
+                        detail={
+                            "lead_id": lead_id,
+                            "visitor_name": visitor_name or "未留名访客",
+                            "contact": contact,
+                            "urgency": urgency,
+                            "notify_channel": ch,
+                            "notified": ok,
+                            "notify_detail": detail,
+                        },
+                    )
                     self._send_json(
                         HTTPStatus.OK,
                         {
@@ -3540,6 +3990,7 @@ def _make_handler_class(ctx: WebAppContext):
                     return
 
                 if path == "/api/tools/notify_owner":
+                    t0 = time.monotonic()
                     body = self._read_json()
                     reason = str(body.get("reason") or "").strip()
                     if not reason:
@@ -3559,6 +4010,18 @@ def _make_handler_class(ctx: WebAppContext):
                         dedup_key=f"owner:{urgency}:{reason[:40]}",
                         bypass_cooldown=False,
                     )
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
+                    ctx.record_trace(
+                        stage="o5_tool_call",
+                        model_name="MiniCPM-o-5.0",
+                        deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                        tool_name="notify_owner",
+                        input_summary=f"urgency={urgency}, reason={reason[:50]}",
+                        decision_summary=f"触发 {ch} 呼叫老板{'成功' if ok else '失败(' + detail[:40] + ')'}",
+                        guardrail_flag="lead_notified" if ok else "error",
+                        latency_ms=elapsed_ms,
+                        detail={"channel": ch, "notified": ok, "visitor_name": visitor_name, "contact": contact},
+                    )
                     self._send_json(
                         HTTPStatus.OK,
                         {"ok": ok, "channel": ch, "detail": detail},
@@ -3566,6 +4029,7 @@ def _make_handler_class(ctx: WebAppContext):
                     return
 
                 if path == "/api/tools/end_session":
+                    t0 = time.monotonic()
                     body = self._read_json()
                     summary = str(body.get("summary") or "接待结束").strip()
                     # 防误挂断护栏：在真实活跃会话中，若刚查完商品不足 5 秒且摘要未体现明确道别，则拒绝提前结束
@@ -3576,6 +4040,16 @@ def _make_handler_class(ctx: WebAppContext):
                         and recent_match is not None
                         and not any(w in summary for w in farewell_words)
                     ):
+                        ctx.record_trace(
+                            stage="o5_tool_call",
+                            model_name="MiniCPM-o-5.0",
+                            deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                            tool_name="end_session",
+                            input_summary=f"summary={summary[:50]}",
+                            decision_summary="防误挂断护栏拦截：刚完成商品查询不足 5s 且顾客未明确道别，要求继续讲解",
+                            guardrail_flag="guard_blocked",
+                            latency_ms=(time.monotonic() - t0) * 1000.0,
+                        )
                         self._send_json(
                             HTTPStatus.OK,
                             {
@@ -3587,6 +4061,16 @@ def _make_handler_class(ctx: WebAppContext):
                         return
                     if ctx.on_end_session is not None:
                         ctx.on_end_session(summary)
+                    ctx.record_trace(
+                        stage="o5_tool_call",
+                        model_name="MiniCPM-o-5.0",
+                        deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                        tool_name="end_session",
+                        input_summary=f"summary={summary[:50]}",
+                        decision_summary="判定顾客对话完成，通知主控约 3s 后切回 YOLO11n 低功耗待机",
+                        guardrail_flag="ok",
+                        latency_ms=(time.monotonic() - t0) * 1000.0,
+                    )
                     self._send_json(
                         HTTPStatus.OK,
                         {

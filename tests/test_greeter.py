@@ -1451,6 +1451,114 @@ class TestBoardAndBusyLock(unittest.TestCase):
             self.assertTrue(lock.release())
             self.assertFalse(lock_path.exists())
 
+    def test_model_traces_recording_masking_and_export(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "trace_test.db"
+            st = storage_mod.GreeterStorage(db_path)
+            try:
+                st.add_catalog_item(
+                    name="Aqara 语音伴侣 H1",
+                    aliases="H1,语音遥控器",
+                    category="数码配件",
+                    price="179元",
+                    stock_status="在售",
+                    highlights="白色方块，语音遥控红外家电",
+                )
+                st.add_catalog_item(
+                    name="全屋高端定制调光方案",
+                    aliases="定制方案",
+                    category="定制服务",
+                    price="待确认",
+                    stock_status="待确认",
+                    highlights="按户型出图报价",
+                )
+                st.set_setting("notify_channel", "agenthand")
+                st.set_setting("agenthand_webhook_url", "13900009999")
+
+                class _FakeNotifier:
+                    def send(self, **_kwargs: Any) -> Tuple[bool, str, str]:
+                        return True, "agenthand", "AI 电话外呼已触发（尾号 9999）"
+
+                ctx = web_server.WebAppContext(
+                    storage=st,
+                    notifier=_FakeNotifier(),
+                    data_dir=tmp,
+                )
+                srv = web_server.create_web_server(ctx, host="127.0.0.1", port=0)
+                srv.start_background()
+                port = srv.bound_port
+                base = f"http://127.0.0.1:{port}"
+                def _req_json(url: str, method: str = "GET", payload: Optional[Dict[str, Any]] = None) -> Tuple[int, Dict[str, Any]]:
+                    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+                    headers = {"Content-Type": "application/json"} if data is not None else {}
+                    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+
+                try:
+                    # 1. 型号硬约束命中
+                    code1, res1 = _req_json(f"{base}/api/tools/lookup_catalog", method="POST", payload={"query": "语音伴侣 H1"})
+                    self.assertEqual(code1, 200)
+                    self.assertEqual(res1["count"], 1)
+
+                    # 2. 宽泛词拦截防盲猜
+                    code2, res2 = _req_json(f"{base}/api/tools/lookup_catalog", method="POST", payload={"query": "传感器"})
+                    self.assertEqual(code2, 200)
+                    self.assertEqual(res2["count"], 0)
+
+                    # 3. 未定价定制项触发转人工兜底
+                    code3, res3 = _req_json(f"{base}/api/tools/lookup_catalog", method="POST", payload={"query": "全屋高端定制调光方案"})
+                    self.assertEqual(code3, 200)
+                    self.assertIn("严禁猜测", res3["note"])
+
+                    # 4. 留资并触发 AgentHand 外呼（需自动脱敏手机号与姓名）
+                    code4, res4 = _req_json(
+                        f"{base}/api/tools/save_lead",
+                        method="POST",
+                        payload={
+                            "visitor_name": "陈大明",
+                            "contact": "13812345678",
+                            "intent": "咨询全屋定制方案",
+                            "urgency": "high",
+                        },
+                    )
+                    self.assertEqual(code4, 200)
+                    self.assertTrue(res4["notified"])
+
+                    # 5. 查询实时追踪接口与脱敏断言
+                    code5, tr_res = _req_json(f"{base}/api/traces?limit=20")
+                    self.assertEqual(code5, 200)
+                    self.assertGreaterEqual(tr_res["count"], 4)
+                    flags = {t["guardrail_flag"] for t in tr_res["traces"]}
+                    self.assertIn("exact_model_match", flags)
+                    self.assertIn("vague_clarify", flags)
+                    self.assertIn("fallback_unpriced", flags)
+                    self.assertIn("lead_notified", flags)
+                    self.assertGreaterEqual(tr_res["summary"]["minicpm_decisions"], 4)
+                    self.assertGreaterEqual(tr_res["summary"]["fallback_guards"], 2)
+
+                    # 6. 验证 JSON / Markdown 导出内容且严禁泄露真实手机号或全名
+                    with urllib.request.urlopen(f"{base}/api/traces/export.json", timeout=5) as resp:
+                        raw_json = resp.read().decode("utf-8")
+                    self.assertNotIn("13812345678", raw_json)
+                    self.assertNotIn("陈大明", raw_json)
+                    self.assertIn("138****5678", raw_json)
+                    self.assertIn("MiniCPM-o-5.0", raw_json)
+                    self.assertIn("YOLO11n", raw_json)
+                    self.assertIn("VoxCPM2", raw_json)
+
+                    with urllib.request.urlopen(f"{base}/api/traces/export.md", timeout=5) as resp:
+                        raw_md = resp.read().decode("utf-8")
+                    self.assertNotIn("13812345678", raw_md)
+                    self.assertNotIn("陈大明", raw_md)
+                    self.assertIn("模型职责与部署边界", raw_md)
+                    self.assertIn("fallback_unpriced", raw_md)
+                    self.assertIn("AgentHand call_dial", raw_md)
+                finally:
+                    srv.shutdown()
+            finally:
+                st.close()
+
 
 class TestStaticRedLines(unittest.TestCase):
     """静态规范红线检查：无 Emoji、零第三方强依赖、deploy.sh 语法与无硬编码密钥。"""
