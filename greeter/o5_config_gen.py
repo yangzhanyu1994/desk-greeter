@@ -349,14 +349,21 @@ def build_o5_config(
     audio = merged.get("audio")
     if not isinstance(audio, dict):
         audio = {}
-    audio["outputVolume"] = _clamp_volume(
+    out_vol = _clamp_volume(
         cfg_settings.get("output_volume", audio.get("outputVolume", DEFAULT_OUTPUT_VOLUME))
     )
-    # 开启播报期间麦克风门控 + 残余回声保护，彻底杜绝 AI 长句介绍被自身回声中途掐断
+    audio["outputVolume"] = out_vol
+    # 高外放音量（>=30）下收紧播报期麦克风衰减与尾音门控，兼顾听清声音与抑制回声自打断
     audio["micGateWhilePlaying"] = True
-    audio["gateTailMs"] = 350
     audio["residualEchoGuard"] = True
-    audio["micDuckWhilePlaying"] = 0.45
+    if out_vol >= 30:
+        audio["gateTailMs"] = 650
+        audio["micDuckWhilePlaying"] = 0.15
+        if int(audio.get("inputVolume") or 85) > 70:
+            audio["inputVolume"] = 70
+    else:
+        audio["gateTailMs"] = 450
+        audio["micDuckWhilePlaying"] = 0.30
     merged["audio"] = audio
 
     video = merged.get("video")
