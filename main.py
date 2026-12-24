@@ -112,6 +112,22 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
+def _is_busy_holder_alive(pid: int) -> bool:
+    """检查 busy 锁记录的 PID 是否仍为有效持锁进程（防范断电重启后 PID 复用撞号）。"""
+    if not _is_pid_alive(pid):
+        return False
+    cmdline_path = Path(f"/proc/{pid}/cmdline")
+    if cmdline_path.is_file():
+        try:
+            cmdline = cmdline_path.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore").lower()
+            if cmdline.strip():
+                holder_tokens = ("desk_greeter", "main.py", "o5-harness", "o5_harness", "modelbest", "ota", "python")
+                return any(tok in cmdline for tok in holder_tokens)
+        except OSError:
+            return True
+    return True
+
+
 class BusyLock:
     """OTA 防打断锁管理器。
 
@@ -141,7 +157,7 @@ class BusyLock:
             if existing_pid == self.pid:
                 self.acquired = True
                 return True, "already_owned"
-            if existing_pid > 0 and _is_pid_alive(existing_pid):
+            if existing_pid > 0 and _is_busy_holder_alive(existing_pid):
                 return False, f"锁文件被活跃进程占用 (pid={existing_pid})"
 
         # 原子写入临时文件后替换（使用唯一临时文件名）
