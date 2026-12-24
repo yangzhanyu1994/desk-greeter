@@ -179,8 +179,8 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
         ),
         (
             "【接待与结束流程】\n"
-            "- 当访客表达采购意向、预约、大单询价或需要人工介入时，礼貌采集姓名/联系方式/需求并调用 save_lead；\n"
-            "- 遇到紧急求助或访客明确要求找老板时，调用 notify_owner；\n"
+            "- 当访客表达采购意向、预约、大单询价或需要人工介入时，必须先礼貌采集齐姓名与联系方式，再调用 save_lead（save_lead 入库后会自动通知/外呼老板，切勿在尚未拿到联系方式前提前调用 notify_owner，也不要重复呼叫）；\n"
+            "- 仅在遇到紧急求助、现场异常或访客明确要求“马上叫老板接电话”时，才单独调用 notify_owner；\n"
             "- 严禁仅因为完成了一次商品查价就调用 end_session！查完价必须把价格和卖点完整告诉顾客并继续等待顾客下一句话；只有在顾客亲口明确说“再见 / 拜拜 / 先走了 / 不看了 / 谢谢不需要了”时，才先说一句简短送客语再调用 end_session。"
         ),
     ]
@@ -258,7 +258,7 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
         },
         {
             "name": "notify_owner",
-            "description": "向老板推送即时提醒（内置 60 秒同类防刷屏限流）。",
+            "description": "仅用于紧急求助或访客明确要求立刻呼叫老板；普通采购留资请先采集姓名和联系方式后调用 save_lead（save_lead 会自动通知老板，切勿抢先调用本工具）。",
             "url": f"{prefix}/notify_owner",
             "foreground": True,
             "background": False,
