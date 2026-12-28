@@ -420,6 +420,7 @@ class DeskGreeterApp:
         self.supervisor.request_end_session(summary=summary, delay=3.0)
 
     def _handle_session_end(self, result: SessionResult) -> None:
+        self.web_context.owner_relay.cancel(self._active_session_id)
         self._log(
             f"O5 会话结束: reason={result.end_reason}, duration={result.duration_sec:.1f}s, "
             f"exit_code={result.exit_code}, recover={result.needs_error_recover}"
@@ -449,6 +450,7 @@ class DeskGreeterApp:
                 tx, ty, pressed = self._ts.read()
                 if pressed and hit_test(tx, ty) == "exit":
                     self._log("会话中用户点击退出按钮，结束当前 O5 会话。")
+                    self.web_context.owner_relay.cancel(self._active_session_id)
                     self.supervisor.request_stop(reason="touch_exit")
                     return
             except Exception:
@@ -464,11 +466,16 @@ class DeskGreeterApp:
                 if isinstance(matched, dict)
                 else ""
             )
+            waiting, notice = self.web_context.owner_relay.view()
+            if waiting:
+                self.supervisor.note_activity()
+            if notice:
+                key = f"owner:{waiting}:{notice}"
             if key != self._last_active_matched_key:
                 self._last_active_matched_key = key
                 settings = _read_settings(self.storage)
                 shown = self._ui.show(self._disp, self._build_view_state(settings))
-                if isinstance(matched, dict):
+                if isinstance(matched, dict) and not notice:
                     self._log(
                         f"屏幕已展示识别商品: {matched.get('name')} ({matched.get('price')}) shown={shown}"
                     )
@@ -510,8 +517,13 @@ class DeskGreeterApp:
         getter = getattr(self.web_context, "get_last_matched_item", None)
         if callable(getter):
             matched = getter(max_age_sec=60.0)
+        waiting, notice = self.web_context.owner_relay.view()
+        if notice:
+            matched = None
         now_mono = time.monotonic()
         return BoardViewState(
+            notice_text=notice,
+            waiting_owner=waiting,
             shop_name=settings.get("shop_name") or "Aqara智能家居门店",
             status_badge=settings.get("shop_status") or settings.get("status_label") or "AI 接待员在线",
             welcome_text=settings.get("welcome_msg") or settings.get("welcome_message") or "走近或点击下方按钮，开始语音咨询。",
@@ -534,6 +546,7 @@ class DeskGreeterApp:
     def _register_signals(self) -> None:
         def _on_signal(signum: int, _frame: Any) -> None:
             self._log(f"收到信号 {signum}，准备安全退出...")
+            self.web_context.owner_relay.cancel(self._active_session_id)
             self._stop_event.set()
             self.supervisor.request_stop(reason=f"signal_{signum}")
 

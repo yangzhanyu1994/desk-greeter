@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from greeter import quotes
+
 DEFAULT_DB_PATH = "data/greeter.db"
 
 # 允许更新的商品字段白名单，防止任意列名拼接
@@ -33,9 +35,6 @@ _CATALOG_EDITABLE_FIELDS = (
 _SEARCH_STOP_WORDS = frozenset({
     "aqara", "智能", "产品", "的", "多少钱", "价格", "呢", "这个", "这款", "那个", "一下", "啊", "呀", "吧"
 })
-
-# 明确型号词正则（如 H1/H2/V1/FP2/M200/T1/C3），命中时 OR 回退不得丢弃型号词乱匹配其他型号
-_MODEL_TOKEN_RE = re.compile(r"^(?:[a-z]+\d+[a-z0-9]*|\d+[a-z]+[a-z0-9]*)$", re.IGNORECASE)
 
 # 防止 Excel/WPS 打开 CSV 时将公式前缀当做可执行表达式
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -199,6 +198,7 @@ class GreeterStorage:
             timeout=10.0,
         )
         self._conn.row_factory = sqlite3.Row
+        self._conn.create_function("catalog_model", 2, quotes.catalog_model)
         self.init_db()
 
     def __enter__(self) -> "GreeterStorage":
@@ -532,7 +532,8 @@ class GreeterStorage:
     ) -> list[dict[str, Any]]:
         """按关键词检索商品（匹配 name / aliases / category / highlights）。
 
-        多个空格分隔的词优先按严格 AND 逻辑匹配任意字段并按名称命中优先级排序；
+        有型号时只按完整型号、品名和规格匹配，不使用模糊回退。
+        无型号时多个空格分隔的词优先按严格 AND 逻辑匹配任意字段并按名称命中优先级排序；
         若 AND 结果为空且存在多个关键词，自动回退为 OR 命中（仅返回库内真实记录），
         按命中关键词数降序、更新时间降序排序。
         """
@@ -547,6 +548,25 @@ class GreeterStorage:
                     (safe_limit,),
                 ).fetchall()
                 return [_row_to_catalog_dict(r) for r in rows]
+
+            codes = quotes.models(cleaned)
+            if codes:
+                if len(codes) != 1:
+                    return []
+                # 先过滤后截断。相似前缀、说明文字和 SQL 通配符都不能放宽型号。
+                rows = self._conn.execute(
+                    f"SELECT * FROM catalog_items WHERE {base_clause} "
+                    "AND catalog_model(name, aliases) = ? ORDER BY id ASC",
+                    (next(iter(codes)),),
+                )
+                hits = []
+                for row in rows:
+                    item = _row_to_catalog_dict(row)
+                    if quotes.model_matches(cleaned, item):
+                        hits.append(item)
+                        if len(hits) >= safe_limit:
+                            break
+                return hits
 
             seen_tokens: set[str] = set()
             tokens: list[str] = []
@@ -610,28 +630,16 @@ class GreeterStorage:
                     score_params.extend([pattern, pattern, pattern, pattern])
 
                 score_expr = " + ".join(score_parts)
-                # 若查询包含明确型号词（如 H2 / FP2 / V1 / M200），OR 回退必须至少命中其中一个型号词，
-                # 防止查 "传感器 H2" 时仅凭泛词 "传感器" 误返回 "人体存在传感器 FP1"
-                model_tokens = [tok for tok in tokens if _MODEL_TOKEN_RE.match(tok)]
-                model_clause = ""
-                model_params: list[Any] = []
-                if model_tokens:
-                    m_parts = [token_expr for _ in model_tokens]
-                    for mtok in model_tokens:
-                        mpat = f"%{mtok}%"
-                        model_params.extend([mpat, mpat, mpat, mpat])
-                    model_clause = f" AND ({' OR '.join(m_parts)})"
-
                 # 强制要求至少匹配到一个有效核心词，分数必须 > 0
                 rows = self._conn.execute(
                     f"""
                     SELECT *, ({score_expr}) AS _match_count
                     FROM catalog_items
-                    WHERE {base_clause} AND ({' OR '.join(or_clauses)}) AND ({score_expr}) > 0{model_clause}
+                    WHERE {base_clause} AND ({' OR '.join(or_clauses)}) AND ({score_expr}) > 0
                     ORDER BY _match_count DESC, id ASC
                     LIMIT ?
                     """,
-                    tuple(score_params + or_params + score_params + model_params + [safe_limit]),
+                    tuple(score_params + or_params + score_params + [safe_limit]),
                 ).fetchall()
                 results: list[dict[str, Any]] = []
                 for r in rows:
@@ -1070,7 +1078,7 @@ class GreeterStorage:
             by_flag[flag] = by_flag.get(flag, 0) + 1
             if "minicpm" in m.lower():
                 minicpm_decisions += 1
-            if flag in ("fallback_unpriced", "fallback_not_found", "vague_clarify", "guard_blocked"):
+            if flag in ("fallback_unpriced", "fallback_not_found", "vague_clarify", "ambiguous_match", "quote_changed", "guard_blocked"):
                 fallback_guards += 1
             if str(tr.get("tool_name") or "") in ("save_lead", "notify_owner"):
                 lead_calls += 1

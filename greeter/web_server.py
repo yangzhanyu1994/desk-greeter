@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from greeter import ocr_importer, storage as storage_mod
+from greeter import ocr_importer, owner_reply, quotes, storage as storage_mod
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8088
@@ -1091,7 +1091,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="field">
         <label for="notifyChannel">默认主通知通道</label>
         <select id="notifyChannel">
-          <option value="agenthand">AgentHand AI 电话（自动拨打手机）</option>
+          <option value="agenthand">AgentHand AI 电话（接待时可转达店长回复）</option>
           <option value="pushplus">个人微信（PushPlus）</option>
           <option value="serverchan">个人微信（Server酱）</option>
           <option value="feishu">飞书机器人</option>
@@ -1103,6 +1103,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="field">
         <label for="agenthandPhone">AgentHand 接听手机号（收到留资时自动拨打此号码）</label>
         <input id="agenthandPhone" type="text" placeholder="例如 13800138000 或已保存联系人姓名">
+        <div class="hint">接听时请说「告诉客户，下午三点可以上门」。仅向当前顾客转达，最长等待 70 秒。测试通知只验证外呼。</div>
       </div>
       <div class="field">
         <label for="pushplusUrl">PushPlus Token（或完整推送 URL，微信扫码获取）</label>
@@ -1544,11 +1545,15 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     var flagLabels = {
       exact_model_match: { text: '型号硬约束命中', cls: 'ok' },
       catalog_matched: { text: '商品库命中', cls: 'ok' },
+      ambiguous_match: { text: '需确认具体型号', cls: 'warn' },
+      quote_changed: { text: '商品变更，报价已撤回', cls: 'warn' },
       fallback_unpriced: { text: '未定价转人工兜底', cls: 'warn' },
       fallback_not_found: { text: '无记录拒胡报', cls: 'warn' },
       vague_clarify: { text: '防盲猜引导拿近', cls: 'warn' },
       guard_blocked: { text: '防误挂断拦截', cls: 'warn' },
-      lead_notified: { text: '留资已触达老板', cls: 'ok' },
+      owner_received: { text: '已收到店长回复', cls: 'ok' },
+      owner_unconfirmed: { text: '未收到可转达回复', cls: 'warn' },
+      lead_notified: { text: '已发起通知', cls: 'ok' },
       lead_saved: { text: '已留资待人工跟进', cls: 'warn' },
       vision_cataloged: { text: '视觉特征已建档', cls: 'ok' },
       aux_standby_guard: { text: '端侧离线守门', cls: '' },
@@ -2408,6 +2413,13 @@ def _count_non_overlapping_hits(tokens: List[str], haystack: str) -> int:
     return hits
 
 
+def _visual_identity(recognized: Dict[str, Any]) -> str:
+    name = str(recognized.get("name") or "").strip()
+    # 识别结果和别名若给出不同型号，保留冲突，交由复核层拒绝。
+    extra = quotes.models(recognized.get("aliases")) - quotes.models(name)
+    return " ".join([name, *sorted(extra)]).strip()
+
+
 def _match_catalog_from_vision(
     storage: Any,
     recognized: Dict[str, Any],
@@ -2417,6 +2429,10 @@ def _match_catalog_from_vision(
     rec_name = str(recognized.get("name") or "").strip()
     alias_terms = _split_visual_terms(recognized.get("aliases"))
     highlight_terms = _split_visual_terms(recognized.get("highlights"))
+    # 明确的型号在所有近义词和外观相似检索之前处理，防止后续加分复活不兼容候选。
+    identity = _visual_identity(recognized)
+    if quotes.models(identity):
+        return storage.search_catalog(identity, limit=limit), [identity]
     specific_highlights = [t for t in highlight_terms if t not in _GENERIC_VISUAL_TERMS]
 
     strong_terms: List[str] = []
@@ -2566,24 +2582,14 @@ def _is_too_vague_lookup(query: str) -> bool:
     if not cleaned:
         return False
     # 包含明确型号词（如 H1/T1/V1/FP2/M200）不算泛词
-    if re.search(r"\b(?:[a-zA-Z]+\d+[a-zA-Z0-9]*|\d+[a-zA-Z]+[a-zA-Z0-9]*)\b", cleaned):
+    if quotes.models(cleaned):
         return False
     ignore = {"aqara", "绿米", "智能", "迷你", "mini", "白色", "黑色", "灰色", "银色", "新款", "经典", "小巧"}
     parts = [p.strip().lower() for p in cleaned.split() if p.strip() and p.strip().lower() not in ignore]
     return bool(parts) and all(p in _VAGUE_LOOKUP_TERMS for p in parts)
 
 
-def _is_unpriced_item(item: Dict[str, Any]) -> bool:
-    """判断商品是否属于未定价/定制待确认项，触发防胡报价转人工兜底。"""
-    price = str(item.get("price") or "").strip()
-    stock = str(item.get("stock_status") or "").strip()
-    if not price:
-        return True
-    if any(k in price for k in ("待确认", "未定价", "面议", "咨询", "待定", "定制")):
-        return True
-    if stock == "待确认" and not re.search(r"\d", price):
-        return True
-    return False
+_is_unpriced_item = quotes.is_unpriced
 
 
 def _search_catalog_from_speech(storage: Any, message: str, limit: int = 12) -> List[Dict[str, Any]]:
@@ -2591,6 +2597,8 @@ def _search_catalog_from_speech(storage: Any, message: str, limit: int = 12) -> 
     text = str(message or "").strip()
     if not text:
         return []
+    if quotes.models(text):
+        return storage.search_catalog(text, limit=limit)
     low_msg = text.lower()
     cleaned = _SPEECH_STOP_PATTERNS.sub(" ", text)
     cleaned = re.sub(r"[？?！!。，,、；;：:\"'（）()\[\]]+", " ", cleaned)
@@ -2671,6 +2679,30 @@ def _search_catalog_from_speech(storage: Any, message: str, limit: int = 12) -> 
     return results[:limit]
 
 
+def lookup_quote(storage: Any, query: str) -> quotes.Quote:
+    """O5 与离线评测共用的唯一查价入口。"""
+    q = query.strip()
+    if not q or _is_too_vague_lookup(q):
+        return quotes.blocked("vague_clarify")
+    if len(quotes.models(q)) > 1:
+        return quotes.blocked("ambiguous_match")
+    rows = storage.search_catalog(q, limit=12)
+    if not quotes.models(q) and (not rows or len(q.split()) > 1):
+        speech = _search_catalog_from_speech(storage, q)
+        rows = list({r["id"]: r for r in speech + rows}.values())
+    return quotes.verify_quote(storage, q, rows)
+
+
+def _review_visual(storage: Any, rec: Dict[str, Any], message: str, rows: List[Dict[str, Any]]) -> quotes.Quote:
+    identity = _visual_identity(rec)
+    # 图片和口述型号必须相符；不能在识图失败后仅用口述价格或旧物品继续报价。
+    if not identity.strip():
+        return quotes.blocked("vague_clarify")
+    if quotes.models(message) or quotes.terms(message):
+        return quotes.verify_quote(storage, identity + " " + message, rows)
+    return quotes.verify_quote(storage, identity, rows, visual=True)
+
+
 def _is_loopback_client(client_address: Any) -> bool:
     """判断请求来源是否为本机回环地址。"""
     if not client_address:
@@ -2719,12 +2751,15 @@ class WebAppContext:
         self.pending_sync_fn = pending_sync_fn or (lambda: False)
         self.get_session_id_fn = get_session_id_fn or (lambda: None)
         self.allow_remote_tools = bool(allow_remote_tools)
+        self.owner_relay = owner_reply.OwnerRelay(
+            lambda: self.get_session_id_fn() if self.is_active_fn() else None
+        )
         self.data_dir = Path(data_dir) if data_dir else Path("data")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.qr_path = self.data_dir / "owner_qr.png"
         # 默认与数据库文件同级的 catalog_images 目录
         db_path_attr = getattr(storage, "db_path", None)
-        if db_path_attr:
+        if db_path_attr and str(db_path_attr) != ":memory:":
             self.catalog_images_dir = Path(db_path_attr).resolve().parent / "catalog_images"
         else:
             self.catalog_images_dir = self.data_dir.resolve() / "catalog_images"
@@ -2775,7 +2810,14 @@ class WebAppContext:
                 return None
             if max_age_sec >= 0 and (time.time() - self._last_matched_ts) > max_age_sec:
                 return None
-            return dict(self._last_matched_item)
+            last = self._last_matched_item
+            row = self.storage.get_catalog_item(last["id"])
+            if not row or not row.get("enabled") or any(
+                row.get(k) != last[k] for k in ("name", "price", "stock_status")
+            ):
+                self._last_matched_item = None
+                return None
+            return dict(last)
 
     def resolve_catalog_image_path(self, image_path: str) -> Optional[Path]:
         """安全解析商品图片路径，向后兼容旧绝对路径与新便携相对路径。"""
@@ -3028,6 +3070,39 @@ class WebAppContext:
                 return val
         return ""
 
+    def contact_owner(self, session_id: Optional[int], **kwargs: Any) -> tuple[bool, str, str, dict[str, str]]:
+        """只为本次接待发起的呼叫接收回话。测试通知、普通推送维持单向。"""
+        settings = self.get_raw_settings()
+        channel = (settings.get("notify_channel") or "feishu").strip().lower()
+        if channel != "agenthand" or session_id is None or not self.is_active_fn():
+            return (*self._dispatch_notify(channel=channel, **kwargs), {})
+        ticket = self.owner_relay.begin(session_id)
+        if ticket is None:
+            return False, channel, "会话已失效或正在等待店长回复，无需重复呼叫", {"owner_reply_status": "busy"}
+        try:
+            ok, ch, detail = self._dispatch_notify(channel=channel, ticket=ticket, **kwargs)
+            if not ok:
+                self.owner_relay.abort(ticket)
+                return ok, ch, detail, {"owner_reply_status": "unavailable"}
+            relay = self.owner_relay.finish(ticket, self.notifier.read_call)
+        except Exception:
+            self.owner_relay.abort(ticket)
+            return False, channel, "未确认电话结果，请联系店长核实", {"owner_reply_status": "unavailable"}
+        state = relay["owner_reply_status"]
+        self.record_trace(
+            stage="owner_reply", model_name="AgentHand", deployment="手机转写与板端本地匹配",
+            tool_name="owner_reply", decision_summary=f"回话状态 {state}",
+            guardrail_flag="owner_received" if state == "received" else "owner_unconfirmed",
+        )
+        return ok, ch, detail, relay
+
+    def current_reply(self, sid: Optional[int], result: dict[str, str]) -> dict[str, str]:
+        if result and (sid != self.get_session_id_fn() or not self.is_active_fn()):
+            return {"owner_reply_status": "cancelled"}
+        if result.get("owner_reply_status") == "received" and self.owner_relay.view()[1] != result.get("owner_reply"):
+            return {"owner_reply_status": "cancelled"}
+        return result
+
     def _dispatch_notify(
         self,
         title: str,
@@ -3036,6 +3111,7 @@ class WebAppContext:
         dedup_key: str = "default",
         channel: Optional[str] = None,
         bypass_cooldown: bool = False,
+        ticket: Optional[owner_reply.Ticket] = None,
     ) -> Tuple[bool, str, str]:
         """统一调度 notifier，返回 (ok, channel, detail)。"""
         if self.notifier is None:
@@ -3051,6 +3127,7 @@ class WebAppContext:
             urgency=urgency,
             key=dedup_key,
             bypass_cooldown=bypass_cooldown,
+            **({"ticket": ticket} if ticket else {}),
         )
         if isinstance(res, tuple) and len(res) == 3:
             return bool(res[0]), str(res[1]), str(res[2])
@@ -3509,26 +3586,19 @@ def _make_handler_class(ctx: WebAppContext):
                     rec = dict(desc_res["item"])
                     matched_raw, search_terms = _match_catalog_from_vision(ctx.storage, rec, limit=5)
                     elapsed_ms = (time.monotonic() - t0) * 1000.0
-                    items = [ctx.attach_image_url(it) for it in matched_raw]
-                    if items:
-                        ctx.set_last_matched_item(items[0])
-                    reply = _build_simulated_reply(rec, items)
-                    v_flag = (
-                        "fallback_not_found"
-                        if not items
-                        else ("fallback_unpriced" if _is_unpriced_item(items[0]) else "catalog_matched")
-                    )
+                    quote = _review_visual(ctx.storage, rec, note, matched_raw)
+                    items = [ctx.attach_image_url(it) for it in quote.items]
+                    if not ctx.is_active_fn():
+                        ctx.set_last_matched_item(quote.item)
+                    reply = quote.speech
+                    v_flag = quote.flag
                     ctx.record_trace(
                         stage="sim_vision",
                         model_name=str(desc_res.get("model") or model or ocr_importer.DEFAULT_OCR_MODEL),
                         deployment="面壁 MAP API",
                         tool_name="visual_lookup",
                         input_summary=f"识别词={rec.get('name', '')} / 检索词={','.join(search_terms[:4])}",
-                        decision_summary=(
-                            f"命中 {len(items)} 款，首选「{items[0].get('name', '')}」({items[0].get('price', '待确认')})"
-                            if items
-                            else "视觉识别后未在商品库命中，触发防胡报价转人工兜底"
-                        ),
+                        decision_summary=f"视觉查价复核 {quote.flag}，候选 {len(items)} 款",
                         guardrail_flag=v_flag,
                         latency_ms=elapsed_ms,
                         candidates_count=len(items),
@@ -3538,7 +3608,9 @@ def _make_handler_class(ctx: WebAppContext):
                         {
                             "ok": True,
                             "model": desc_res.get("model", ""),
-                            "matched": bool(items),
+                            "matched": quote.verified,
+                            "quote_verified": quote.verified,
+                            "guardrail_flag": quote.flag,
                             "count": len(items),
                             "search_terms": search_terms,
                             "recognized": {
@@ -3657,13 +3729,13 @@ def _make_handler_class(ctx: WebAppContext):
                         }
                         matched_raw, _ = _match_catalog_from_vision(ctx.storage, rec, limit=5)
 
-                    if message and not matched_raw:
-                        matched_raw = _search_catalog_from_speech(ctx.storage, message, limit=12)
+                    def review() -> quotes.Quote:
+                        if img_b64:
+                            return _review_visual(ctx.storage, recognized, message, matched_raw)
+                        return lookup_quote(ctx.storage, message)
 
-                    items = [ctx.attach_image_url(it) for it in matched_raw]
-                    if items:
-                        ctx.set_last_matched_item(items[0])
-
+                    before = review()
+                    items = [ctx.attach_image_url(it) for it in before.items]
                     t0_chat = time.monotonic()
                     chat_res = ocr_importer.chat_reception_reply(
                         user_text=message or "顾客举起了画面中的这件商品，请根据商品库如实介绍和报价。",
@@ -3684,21 +3756,24 @@ def _make_handler_class(ctx: WebAppContext):
                         fallback = True
                         used_chat_model = "local-fallback"
                         reply = _build_simulated_reply(recognized, items)
+                    # 云端聊天期间可有店主改价/下架。发送前独立重读，不沿用模型收到的旧标价。
+                    quote = review()
+                    if before != quote:
+                        quote = quotes.blocked("quote_changed")
+                    items = [ctx.attach_image_url(it) for it in quote.items]
+                    if not ctx.is_active_fn():
+                        ctx.set_last_matched_item(quote.item)
+                    checked = quotes.checked_reply(message, reply, quote, visual=bool(img_b64))
+                    corrected = checked != reply
+                    reply = checked
                     ctx.record_trace(
                         stage="sim_chat",
                         model_name=used_chat_model or ocr_importer.DEFAULT_CHAT_MODEL,
                         deployment="面壁 MAP API" if not fallback else "本地规则兜底",
                         tool_name="chat_reception_reply",
                         input_summary=f"问句={message or '(视觉拍照)'}" + (f" / 视觉={used_vision_model}" if used_vision_model else ""),
-                        decision_summary=(
-                            f"结合 SQLite {len(items)} 条候选生成答复"
-                            + (f"（首选 {items[0].get('name', '')} {items[0].get('price', '')}）" if items else "（未命中商品，防胡报价兜底）")
-                        ),
-                        guardrail_flag=(
-                            "fallback_not_found"
-                            if not items
-                            else ("fallback_unpriced" if _is_unpriced_item(items[0]) else "catalog_matched")
-                        ),
+                        decision_summary=f"复核 {quote.flag}，已替换模型草稿={corrected}",
+                        guardrail_flag=quote.flag,
                         latency_ms=chat_elapsed_ms,
                         candidates_count=len(items),
                     )
@@ -3708,7 +3783,9 @@ def _make_handler_class(ctx: WebAppContext):
                         {
                             "ok": True,
                             "reply": reply,
-                            "matched": bool(items),
+                            "matched": quote.verified,
+                            "quote_verified": quote.verified,
+                            "guardrail_flag": quote.flag,
                             "count": len(items),
                             "items": items[:5],
                             "recognized": recognized,
@@ -3811,120 +3888,36 @@ def _make_handler_class(ctx: WebAppContext):
                     t0 = time.monotonic()
                     body = self._read_json()
                     query = str(body.get("query") or "").strip()
-                    if query and _is_too_vague_lookup(query):
-                        elapsed_ms = (time.monotonic() - t0) * 1000.0
-                        ctx.record_trace(
-                            stage="o5_tool_call",
-                            model_name="MiniCPM-o-5.0",
-                            deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
-                            tool_name="lookup_catalog",
-                            input_summary=f"query={query}",
-                            decision_summary="拦截过宽泛查询词，要求 MiniCPM-o-5.0 先语音引导顾客拿近看清品名/型号，禁止盲猜",
-                            guardrail_flag="vague_clarify",
-                            latency_ms=elapsed_ms,
-                            candidates_count=0,
-                            detail={"query": query, "reason": "too_vague"},
-                        )
-                        self._send_json(
-                            HTTPStatus.OK,
-                            {
-                                "ok": True,
-                                "query": query,
-                                "count": 0,
-                                "items": [],
-                                "note": f"查询词「{query}」过于宽泛，缺少具体品名或型号。请先语音提示顾客把商品或包装正面拿近一点、避开反光，看清具体中文名称或型号（如语音伴侣、门窗传感器、H1/T1/V1）后再查库，不要盲猜也不要结束会话。",
-                            },
-                        )
-                        return
-                    model_tokens: List[str] = []
-                    if query:
-                        raw_items = ctx.storage.search_catalog(query, limit=10)
-                        model_tokens = [
-                            m.lower()
-                            for m in re.findall(r"\b(?:[a-zA-Z]+\d+[a-zA-Z0-9]*|\d+[a-zA-Z]+[a-zA-Z0-9]*)\b", query)
-                        ]
-                        if not raw_items or len(query.split()) > 1:
-                            speech_hits = _search_catalog_from_speech(ctx.storage, query, limit=10)
-                            if model_tokens:
-                                speech_hits = [
-                                    it
-                                    for it in speech_hits
-                                    if any(
-                                        mt
-                                        in " ".join(
-                                            str(it.get(k) or "") for k in ("name", "aliases", "category", "highlights")
-                                        ).lower()
-                                        for mt in model_tokens
-                                    )
-                                ]
-                            if speech_hits:
-                                seen_ids = set()
-                                merged_hits: List[Dict[str, Any]] = []
-                                for it in (speech_hits if len(query.split()) > 1 else raw_items + speech_hits):
-                                    iid = int(it.get("id") or 0)
-                                    if iid not in seen_ids:
-                                        seen_ids.add(iid)
-                                        merged_hits.append(it)
-                                for it in raw_items:
-                                    iid = int(it.get("id") or 0)
-                                    if iid not in seen_ids:
-                                        seen_ids.add(iid)
-                                        merged_hits.append(it)
-                                raw_items = merged_hits[:10]
-                    else:
-                        raw_items = ctx.list_catalog()
-                    elapsed_ms = (time.monotonic() - t0) * 1000.0
-                    items = [ctx.attach_image_url(it) for it in raw_items]
-                    unpriced_top = bool(items) and _is_unpriced_item(items[0])
-                    if items:
-                        ctx.set_last_matched_item(items[0])
+                    ctx.set_last_matched_item(None)
+                    quote = lookup_quote(ctx.storage, query)
+                    items = [ctx.attach_image_url(it) for it in quote.items]
+                    if quote.item is not None:
+                        ctx.set_last_matched_item(quote.item)
                         if callable(ctx.on_catalog_matched):
                             try:
-                                ctx.on_catalog_matched(items[0])
+                                ctx.on_catalog_matched(quote.item)
                             except Exception:
                                 pass
-                    if not items:
-                        g_flag = "fallback_not_found"
-                        dec_summary = f"SQLite 0 候选（{elapsed_ms:.2f} ms）-> 触发防胡报价兜底，禁止编造价格，引导留资或扫码转人工"
-                        note_text = "未找到对应商品。若是因为画面模糊、太远或太近没看清，请先语音提示顾客把商品拿近一点或放远一点再确认；若已看清仍查不到，请勿猜测价格，应引导扫码联系老板确认。"
-                    elif unpriced_top:
-                        g_flag = "fallback_unpriced"
-                        dec_summary = f"命中「{items[0].get('name', '')}」但价格为「{items[0].get('price') or '未定价'}」-> 触发未定价转人工兜底，严禁胡报价"
-                        note_text = "该商品在库中为未定价/待确认或定制项，严禁猜测或编造价格！请直接告知顾客需店长核算准确报价，并引导留下姓名与联系方式（调用 save_lead）转人工跟进。"
-                    else:
-                        g_flag = "exact_model_match" if model_tokens else "catalog_matched"
-                        model_hint = f"型号硬约束({','.join(t.upper() for t in model_tokens)}) · " if model_tokens else ""
-                        dec_summary = f"{model_hint}SQLite 命中 {len(items)} 候选，首选「{items[0].get('name', '')}」({items[0].get('price', '')})"
-                        note_text = "请严格按数据库价格与库存答复，并核对商品名称与外观特征（highlights）是否与当前镜头最新实物一致；若不符或没看清，请提示顾客拿近/放远一点并用新外观词重查，禁止硬套第一条。"
+                    elapsed_ms = (time.monotonic() - t0) * 1000.0
                     ctx.record_trace(
                         stage="o5_tool_call",
                         model_name="MiniCPM-o-5.0",
                         deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
                         tool_name="lookup_catalog",
-                        input_summary=f"query={query or '(全量目录)'}",
-                        decision_summary=dec_summary,
-                        guardrail_flag=g_flag,
+                        input_summary=f"query={query or '(空)'}",
+                        decision_summary=f"独立核价 {quote.flag}，候选 {len(items)} 款，"
+                                         + (quote.speech if quote.verified else "已阻止报价"),
+                        guardrail_flag=quote.flag,
                         latency_ms=elapsed_ms,
                         candidates_count=len(items),
-                        detail={
-                            "query": query,
-                            "model_tokens": model_tokens,
-                            "top_candidates": [
-                                {"id": it.get("id"), "name": it.get("name"), "price": it.get("price"), "stock": it.get("stock_status")}
-                                for it in items[:3]
-                            ],
-                        },
+                        detail={"query": query, "model_tokens": sorted(quotes.models(query)),
+                                "verified": quote.verified, "item_ids": [r["id"] for r in items]},
                     )
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {
-                            "ok": True,
-                            "query": query,
-                            "count": len(items),
-                            "items": items[:10],
-                            "note": note_text,
-                        },
-                    )
+                    self._send_json(HTTPStatus.OK, {
+                        "ok": True, "query": query, "count": len(items), "items": items,
+                        "quote_verified": quote.verified, "guardrail_flag": quote.flag,
+                        "quote_text": quote.speech, "note": quote.note,
+                    })
                     return
 
                 if path == "/api/tools/get_shop_info":
@@ -3960,6 +3953,7 @@ def _make_handler_class(ctx: WebAppContext):
                     return
 
                 if path == "/api/tools/save_lead":
+                    sid = ctx.get_session_id_fn()
                     t0 = time.monotonic()
                     body = self._read_json()
                     visitor_name = str(body.get("visitor_name") or "").strip()
@@ -3976,10 +3970,11 @@ def _make_handler_class(ctx: WebAppContext):
                         contact=contact,
                         intent=intent,
                         urgency=urgency,
-                        session_id=ctx.get_session_id_fn(),
+                        session_id=sid,
                     )
                     lead_id = int(lead_res["id"] if isinstance(lead_res, dict) else lead_res)
-                    ok, ch, detail = ctx._dispatch_notify(
+                    ok, ch, detail, relay = ctx.contact_owner(
+                        sid,
                         title=f"新访客留资：{visitor_name or '未留名'}",
                         message=f"联系方式：{contact or '未提供'}\n咨询意向：{intent}\n紧急度：{urgency}",
                         urgency=urgency,
@@ -4025,6 +4020,7 @@ def _make_handler_class(ctx: WebAppContext):
                         HTTPStatus.OK,
                         {
                             "ok": True,
+                            **ctx.current_reply(sid, relay),
                             "lead_id": lead_id,
                             "notified": ok,
                             "notify_channel": ch,
@@ -4034,6 +4030,7 @@ def _make_handler_class(ctx: WebAppContext):
                     return
 
                 if path == "/api/tools/notify_owner":
+                    sid = ctx.get_session_id_fn()
                     t0 = time.monotonic()
                     body = self._read_json()
                     reason = str(body.get("reason") or "").strip()
@@ -4047,7 +4044,8 @@ def _make_handler_class(ctx: WebAppContext):
                         lines.append(f"访客：{visitor_name}")
                     if contact:
                         lines.append(f"联系：{contact}")
-                    ok, ch, detail = ctx._dispatch_notify(
+                    ok, ch, detail, relay = ctx.contact_owner(
+                        sid,
                         title="门店呼叫老板提醒",
                         message="\n".join(lines),
                         urgency=urgency,
@@ -4068,7 +4066,7 @@ def _make_handler_class(ctx: WebAppContext):
                     )
                     self._send_json(
                         HTTPStatus.OK,
-                        {"ok": ok, "channel": ch, "detail": detail},
+                        {"ok": ok, "channel": ch, "detail": detail, **ctx.current_reply(sid, relay)},
                     )
                     return
 
@@ -4103,6 +4101,7 @@ def _make_handler_class(ctx: WebAppContext):
                             },
                         )
                         return
+                    ctx.owner_relay.cancel(ctx.get_session_id_fn())
                     if ctx.on_end_session is not None:
                         ctx.on_end_session(summary)
                     ctx.record_trace(

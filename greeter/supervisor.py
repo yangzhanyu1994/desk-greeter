@@ -273,6 +273,12 @@ class O5Supervisor:
         """构建启动 o5-harness-rs 的命令行列表。"""
         return [self.config.binary_path, *self.config.args]
 
+    def note_activity(self) -> None:
+        """店长电话等待计入活动；不延长硬上限，也不覆盖主动退出。"""
+        with self._lock:
+            if self._active and self._pending_end_at is None:
+                self._last_activity_mono = self._clock()
+
     def request_end_session(
         self,
         summary: str = "",

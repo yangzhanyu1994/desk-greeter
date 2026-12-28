@@ -22,6 +22,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+from greeter import quotes
+
 DEFAULT_MAP_BASE_URL = "https://api.modelbest.cn/v1"
 DEFAULT_OCR_MODEL = "MiniCPM-V-4.7-35B-A3B"
 DEFAULT_CHAT_MODEL = "MiniCPM5-15B-A2.5B"
@@ -835,9 +837,6 @@ def synthesize_speech_wav(
     }
 
 
-_MODEL_CODE_RE = re.compile(r"[A-Za-z]+\d+[A-Za-z0-9]*|\d+[A-Za-z]+")
-
-
 def is_ambiguous_visual_match(
     user_text: str,
     visual_name: str,
@@ -846,17 +845,9 @@ def is_ambiguous_visual_match(
     """判断拍照识物是否命中多款相似商品且尚未唯一锁定具体型号。"""
     if not visual_name or len(matched_items or []) < 2:
         return False
-    codes = {m.lower() for m in _MODEL_CODE_RE.findall(f"{user_text or ''} {visual_name}")}
-    if codes:
-        exact = [
-            it for it in matched_items
-            if all(
-                c in f"{it.get('name') or ''} {it.get('aliases') or ''}".lower()
-                for c in codes
-            )
-        ]
-        if len(exact) == 1:
-            return False
+    codes = quotes.models(f"{user_text} {visual_name}")
+    if len(codes) == 1:
+        return sum(quotes.item_models(it) == codes for it in matched_items) != 1
     return True
 
 
@@ -927,7 +918,7 @@ def chat_reception_reply(
         "若商品库已唯一匹配到记录，直接围绕匹配商品如实回答价格与库存；若商品库未匹配到，直接点出识别到的商品名称并说明门店库暂未查到，再引导扫码联系老板核实；\n"
         "4. 当顾客仅凭照片询问且商品库检索到多款不同类型的相似商品（含不同型号或功率规格）、仅靠画面无法确认是哪一款时，"
         "严禁随机挑选其中一款当作顾客拍的商品直接报价；必须告知顾客我们库里有几种不同类型的相似款式，并礼貌请顾客看一下具体型号告诉我们再帮他精准查询；\n"
-        "5. 当顾客口头询问某类商品“有几种/有哪些/选哪款”时，必须把【门店商品库检索结果】中所有不同型号的主体商品介绍齐全并报出价格"
+        "5. 当顾客口头询问某类商品“有几种/有哪些/选哪款”时，列出不同型号的主体商品，请其选定规格再核价"
         "（同型号不同颜色或规格可合并说明），不要漏报，也不要把轨道、传动箱、配件等辅件算作主体设备；\n"
         "6. 输出自然亲切的口语短句，单品回答 2 到 4 句（约 120 字内），列举多款商品时可适当放宽到 220 字内以保证型号齐全；适合直接语音朗读，不要使用 Markdown、星号、编号列表或表情符号。"
         f"\n【门店商品库检索结果】\n{catalog_block}{visual_block}"

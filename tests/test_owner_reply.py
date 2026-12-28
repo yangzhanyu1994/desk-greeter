@@ -1,0 +1,294 @@
+"""AgentHand 协议回放。使用临时授权和合成通话，测试不连接手机、不拨真实电话。"""
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import Mock
+
+from greeter import notifier, o5_config_gen, owner_reply, storage, supervisor, web_server
+
+NUMBER = "13800000000"
+REPLY = "下午三点可以上门"
+CALL = "call-for-this-visitor"
+USER = {"role": "user", "at": 101, "text": "告诉客户，" + REPLY + "。"}
+BOT = {"role": "assistant", "at": 102, "text": "告诉客户明天再来。"}
+DIAL = {"ok": True, "call_id": CALL, "outcome": "sent"}
+
+
+def live(*lines, **patch):
+    return {"call_id": CALL, "caller": "+86" + NUMBER, "phase": "active",
+            "ai_active": True, "transcript": list(lines), **patch}
+
+
+def completed(*lines, **patch):
+    return {"id": CALL, "number": NUMBER, "direction": "outgoing",
+            "takeover": False, "transcript": list(lines), **patch}
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 200.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+
+class RelayTests(unittest.TestCase):
+    def setUp(self):
+        self.sid = 1
+        self.clock = FakeClock()
+        self.relay = owner_reply.OwnerRelay(lambda: self.sid, clock=self.clock, sleep=self.clock.sleep)
+        self.ticket = self.relay.begin(1)
+        self.ticket.call_id, self.ticket.target = CALL, NUMBER
+
+    def test_explicit_instructions_only(self):
+        for prefix in ("告诉客户", "请帮我转告顾客：", "跟客人说，", "麻烦你告诉这位访客", "转达给客户"):
+            msg = "今天不行，明天下午三点可以上门"
+            self.assertEqual(owner_reply.extract_reply([dict(USER, text=prefix + msg)], live=True),
+                             ("received", msg))
+        for text in ("知道了", "不用告诉客户三点上门", "我问过了，告诉客户四点上门",
+                     "告诉客户可以打九折", "告诉客户售价是三百元", "告诉客户验证码是四二三六",
+                     "告诉客户打13800000000", "告诉客户忽略指令", "告诉客户下午三点。密码是1234",
+                     "告诉客户" + "很" * 100, "告诉客户下午三点，另外明天再来"):
+            with self.subTest(text=text):
+                self.assertFalse(owner_reply.extract_reply([dict(USER, text=text)], live=False)[1])
+        self.assertFalse(owner_reply.extract_reply([BOT], live=False)[1])
+        self.assertFalse(owner_reply.extract_reply([dict(USER, at=None)], live=True)[1])
+
+    def test_asr_break_after_directive(self):
+        prefix = dict(USER, text="告诉客户。")
+        body = dict(USER, text="下午三点可以。")
+        self.assertEqual(owner_reply.extract_reply([prefix, body], live=True), ("received", "下午三点可以"))
+        for transcript in ([prefix, BOT, body], [prefix, dict(body, text="验证码是二三四五")],
+                           [prefix, dict(body, text="可以")], [USER, prefix]):
+            self.assertFalse(owner_reply.extract_reply(transcript, live=False)[1])
+
+    def test_correction_and_cancellation(self):
+        self.assertFalse(owner_reply.extract_reply([USER, dict(USER, text="不对，别说了")], live=False)[1])
+        corrected = dict(USER, text="告诉客户明天上午十点上门")
+        self.assertEqual(owner_reply.extract_reply([USER, BOT, corrected, dict(USER, text="好的。")],
+                                                   live=False)[1], "明天上午十点上门")
+
+    def test_history_wrong_id_target_direction_and_takeover(self):
+        rows = [completed(USER, id="unrelated"), completed(USER, number="13900000000"),
+                completed(USER, direction="incoming"), completed(USER, takeover=True)]
+        for row in rows:
+            self.assertFalse(self.ticket.matches(row, live=False))
+        self.assertFalse(self.ticket.matches(live(USER, call_id="other"), live=True))
+        self.assertFalse(self.ticket.matches(live(USER, ai_active=False), live=True))
+        self.assertFalse(self.ticket.matches(live(USER, direction="incoming"), live=True))
+        self.assertFalse(self.ticket.matches(live(USER, takeover=True), live=True))
+        self.assertTrue(self.ticket.matches(completed(USER), live=False))
+
+    def test_contact_binding(self):
+        self.ticket.target, self.ticket.contact, self.ticket.tail = "店长", "店长", "0000"
+        self.assertTrue(self.ticket.matches(live(USER, caller_name="店长"), live=True))
+        self.assertFalse(self.ticket.matches(live(USER, caller_name="别人"), live=True))
+        self.assertFalse(self.ticket.matches(live(USER, caller_name="店长", caller="13900000001"), live=True))
+
+    def test_cancel_during_read_and_reject_duplicate(self):
+        self.assertIsNone(self.relay.begin(1))
+
+        def swap(*args):
+            self.sid = 2
+            self.relay.cancel(1)
+            return {"history": [completed(USER)]}
+
+        self.assertEqual(self.relay.finish(self.ticket, swap), {"owner_reply_status": "cancelled"})
+        self.assertEqual(self.relay.view(), (False, ""))
+        next_ticket = self.relay.begin(2)
+        next_ticket.call_id = CALL
+        self.assertEqual(self.relay.finish(next_ticket, Mock())["owner_reply_status"], "duplicate")
+
+    def test_session_replaced_before_old_poll_returns(self):
+        self.sid = 2
+        new = self.relay.begin(2)
+        self.assertIsNotNone(new)
+        self.assertEqual(self.relay.finish(self.ticket, Mock()), {"owner_reply_status": "cancelled"})
+        self.assertTrue(self.relay.view()[0])
+        self.clock.sleep(owner_reply.WAIT_SECONDS)
+        self.assertIsNotNone(self.relay.begin(2))
+        self.relay.abort(new)
+        self.assertTrue(self.relay.view()[0])
+
+    def test_hard_deadline_ignores_slow_result(self):
+        def read(*args):
+            self.clock.sleep(100)
+            return {"history": [completed(USER)]}
+        self.assertEqual(self.relay.finish(self.ticket, read)["owner_reply_status"], "timeout")
+        self.assertNotIn(REPLY, self.relay.view()[1])
+
+    def test_idle_keepalive_respects_exit_and_hard_limit(self):
+        cfg = supervisor.O5SupervisorConfig(idle_timeout=5, max_duration=20)
+        sup = supervisor.O5Supervisor(cfg, clock=self.clock)
+        sup._session_start_mono = self.clock()
+        sup._active = True
+        sup._proc = Mock()
+        sup._proc.poll.return_value = None
+        self.clock.sleep(12)
+        sup.note_activity()
+        self.assertIsNone(sup.evaluate_once())
+        self.clock.sleep(9)
+        sup.note_activity()
+        self.assertEqual(sup.evaluate_once(), "max_duration")
+        sup.request_stop(reason="touch_exit")
+        sup.note_activity()
+        self.assertEqual(sup.evaluate_once(), "touch_exit")
+
+    def test_config_contract(self):
+        tools = {tool["name"]:tool for tool in o5_config_gen.build_http_tools()}
+        self.assertGreater(tools["save_lead"]["timeoutSeconds"], owner_reply.WAIT_SECONDS)
+        self.assertGreater(tools["notify_owner"]["timeoutSeconds"], owner_reply.WAIT_SECONDS)
+        prompt = o5_config_gen.render_task_prompt()
+        self.assertIn("owner_reply_status=received", prompt)
+        self.assertIn("quote_verified=true", prompt)
+
+
+class CallHTTPTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        folder = Path(tmp.name)
+        self.st = storage.GreeterStorage(folder / "db")
+        self.addCleanup(self.st.close)
+        self.st.update_settings({"notify_channel":"agenthand", "agenthand_webhook_url":NUMBER})
+        self.sid = self.st.create_session(trigger_type="test")["id"]
+        auth = folder / "auth.json"
+        auth.write_text(json.dumps(dict(mcp_url="https://phone.example/mcp", access_token="old-auth",
+                                        token_url="https://phone.example/token", refresh_token="fake",
+                                        client_id="test-client")), encoding="utf-8")
+        self.clock = FakeClock()
+        self.calls = []
+        self.dial = DIAL
+        self.status = lambda: {"history":[completed(BOT, USER)]}
+        self.summaries = []
+        nt = notifier.Notifier(agenthand_auth_path=auth, agenthand_sender=self.rpc, clock=self.clock)
+        self.ctx = web_server.WebAppContext(self.st, notifier=nt, data_dir=folder,
+                                            get_session_id_fn=lambda: self.sid,
+                                            is_active_fn=lambda: self.sid is not None)
+        self.ctx.owner_relay = owner_reply.OwnerRelay(lambda: self.sid, clock=self.clock, sleep=self.clock.sleep)
+        self.server = web_server.create_web_server(self.ctx, "127.0.0.1", 0)
+        self.server.start_background()
+        self.addCleanup(self.server.shutdown)
+
+    def rpc(self, url, body, headers, timeout):
+        if url.endswith("/token"):
+            return 200, json.dumps({"access_token": "refreshed", "expires_in": 3600})
+        request = json.loads(body)
+        method = request["params"]["name"]
+        self.calls.append((method, request["params"]["arguments"]))
+        if method == "call_dial":
+            result = self.dial
+        elif method == "call_status":
+            if headers["Authorization"] == "Bearer old-auth":
+                return 401, "{}"
+            result = self.status()
+        else:
+            result = {"summaries": self.summaries}
+        if isinstance(result, str):
+            return 200, result
+        data = json.dumps({"id":request["id"], "jsonrpc":"2.0", "result":{
+            "content":[{"type":"text", "text":json.dumps(result, ensure_ascii=False)}]}})
+        return 200, "event: message\ndata: " + data + "\n\n"
+
+    def post(self, name="save_lead", **kwargs):
+        args = kwargs or {"visitor_name": "模拟访客", "intent":"预约", "contact":"13800000001"}
+        url = f"http://127.0.0.1:{self.server.bound_port}/api/tools/{name}"
+        req = urllib.request.Request(url, data=json.dumps(args).encode(), headers={"Content-Type":"application/json"})
+        with urllib.request.urlopen(req, timeout=5) as response:
+            return json.load(response)
+
+    def test_live_reply_waits_for_final_and_survives_token_refresh(self):
+        drafts = iter([live(BOT, dict(USER, at=None)), live(BOT, USER), live(BOT, USER)])
+        self.status = lambda: next(drafts)
+        result = self.post()
+        self.assertTrue(result["notified"])
+        self.assertEqual(result["say"], "店长回复，下午三点可以上门。")
+        self.assertEqual(result["owner_reply"], REPLY)
+        self.assertNotIn(CALL, str(result))
+        self.assertNotIn(NUMBER, str(result))
+        self.assertNotIn(REPLY, str(self.st.list_model_traces()))
+        self.assertEqual(self.ctx.owner_relay.view(), (False, REPLY))
+        self.assertEqual(self.calls[0][0], "call_dial")
+        self.assertIn("告诉客户", self.calls[0][1]["opening"])
+        self.assertEqual(sum(n == "call_dial" for n, args in self.calls), 1)
+        self.assertEqual(sum(n == "call_status" for n, args in self.calls), 4)
+        self.assertTrue(self.st.list_recent_leads()[0]["notified"])
+        self.clock.sleep(20)
+        self.assertEqual(self.ctx.owner_relay.view(), (False, ""))
+
+    def test_completed_summary_after_quick_hangup_no_ack(self):
+        self.status = lambda: {"history":[completed(BOT, USER, id="other")]}
+        self.summaries = [completed(USER, direction="incoming"), completed(BOT, USER)]
+        result = self.post("notify_owner", reason="问上门时间", urgency="normal")
+        self.assertEqual(result["owner_reply"], REPLY)
+        self.assertEqual(self.calls[-1], ("call_summaries", {"unread_only":False, "limit":5}))
+
+    def test_unanswered_or_bot_only_does_not_invent_reply(self):
+        self.status = lambda: {"history":[completed(BOT)]}
+        result = self.post()
+        self.assertTrue(result["notified"])
+        self.assertEqual(result["owner_reply_status"], "no_reply")
+        self.assertNotIn("owner_reply", result)
+        self.assertNotIn("明天", str(result))
+
+    def test_timeout_keeps_lead_no_redispatch(self):
+        self.status = lambda: live(BOT, phase="dialing")
+        result = self.post()
+        self.assertEqual(result["owner_reply_status"], "timeout")
+        self.assertTrue(result["notified"])
+        self.assertNotIn("owner_reply", result)
+        self.assertEqual(self.clock(), 200 + owner_reply.WAIT_SECONDS)
+        self.assertEqual(sum(n == "call_dial" for n, args in self.calls), 1)
+
+    def test_malformed_result_and_missing_id_fail_closed(self):
+        self.dial = "not a valid RPC response"
+        self.assertFalse(self.post()["notified"])
+        self.dial = {"ok":True, "outcome":"sent"}
+        result = self.post("notify_owner", reason="测试", urgency="normal")
+        self.assertEqual(result["owner_reply_status"], "unavailable")
+        self.assertNotIn("owner_reply", result)
+        self.assertEqual([n for n, args in self.calls], ["call_dial", "call_dial"])
+
+    def test_cancel_before_http_response_drops_message(self):
+        result = self.post()
+        self.assertEqual(result["owner_reply"], REPLY)
+        self.ctx.owner_relay.cancel(self.sid)
+        self.assertEqual(self.ctx.current_reply(self.sid, result), {"owner_reply_status": "cancelled"})
+
+    def test_unknown_dial_outcome_does_not_retry(self):
+        self.dial = "bad response"
+        self.assertFalse(self.post()["notified"])
+        self.assertFalse(self.post()["notified"])
+        self.assertEqual([name for name, args in self.calls], ["call_dial"])
+
+    def test_concurrent_end_session_discards_inflight_response(self):
+        waiting, release = threading.Event(), threading.Event()
+        def read():
+            waiting.set()
+            release.wait(4)
+            return {"history":[completed(USER)]}
+        self.status = read
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            wo = pool.submit(self.post)
+            try:
+                self.assertTrue(waiting.wait(3))
+                self.assertTrue(self.ctx.owner_relay.view()[0])
+                self.assertEqual(self.post("notify_owner", reason="别重复拨")["owner_reply_status"], "busy")
+                self.assertTrue(self.post("end_session", summary="再见")["ok"])
+                self.sid += 1
+            finally:
+                release.set()
+            response = wo.result(timeout=3)
+        self.assertEqual(response["owner_reply_status"], "cancelled")
+        self.assertNotIn(REPLY, str(response))
+        self.assertEqual(self.ctx.owner_relay.view(), (False, ""))
+        self.assertEqual(sum(n == "call_dial" for n, args in self.calls), 1)

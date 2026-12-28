@@ -30,14 +30,14 @@ from greeter import presets, storage as storage_mod, web_server  # noqa: E402
 DEFAULT_EXACT_CASES = [
     ("语音伴侣 H1", "H1", "语音伴侣"),
     ("门窗传感器 T1", "T1", "门窗"),
-    ("网关 M200", "M200", "M200"),
+    ("网关 M200", "M200", "网关"),
     ("妙控旋钮 V1", "V1", "旋钮"),
-    ("人体存在传感器 FP2", "FP2", "FP2"),
-    ("电动窗帘电机 C3", "C3", "C3"),
-    ("方舟智慧中枢 M3", "M3", "M3"),
-    ("智能墙壁开关 H1M", "H1M", "H1M"),
+    ("人体存在传感器 FP2", "FP2", "人体存在"),
+    ("电动窗帘电机 C3", "C3", "窗帘电机"),
+    ("方舟智慧中枢 M3", "M3", "中枢"),
+    ("智能墙壁开关 H1M", "H1M", "墙壁开关"),
     ("无线开关 H1", "H1", "无线开关"),
-    ("智能猫眼锁 H100", "H100", "H100"),
+    ("智能猫眼锁 H100", "H100", "猫眼锁"),
 ]
 
 DEFAULT_VAGUE_CASES = [
@@ -65,56 +65,27 @@ def _percentile(values: list[float], p: float) -> float:
 
 
 def _lookup_like_o5(st: storage_mod.GreeterStorage, query: str) -> tuple[str, list[dict[str, Any]], float]:
-    """复刻 /api/tools/lookup_catalog 的真实检索与护栏逻辑，返回 (flag, items, latency_ms)。"""
+    """直接运行生产报价路径，测试判据另行计算，防止两套逻辑漂移。"""
     t0 = time.monotonic()
-    q = query.strip()
-    if q and web_server._is_too_vague_lookup(q):
-        return "vague_clarify", [], (time.monotonic() - t0) * 1000.0
+    quote = web_server.lookup_quote(st, query)
+    return quote.flag, quote.items, (time.monotonic() - t0) * 1000.0
 
-    raw_items = st.search_catalog(q, limit=10) if q else st.list_catalog_items(enabled_only=True)
-    model_tokens = [
-        m.lower()
-        for m in re.findall(r"\b(?:[a-zA-Z]+\d+[a-zA-Z0-9]*|\d+[a-zA-Z]+[a-zA-Z0-9]*)\b", q)
-    ]
-    if q and (not raw_items or len(q.split()) > 1):
-        speech_hits = web_server._search_catalog_from_speech(st, q, limit=10)
-        if model_tokens:
-            speech_hits = [
-                it
-                for it in speech_hits
-                if any(
-                    mt in " ".join(str(it.get(k) or "") for k in ("name", "aliases", "category", "highlights")).lower()
-                    for mt in model_tokens
-                )
-            ]
-        if speech_hits:
-            seen: set[int] = set()
-            merged: list[dict[str, Any]] = []
-            for it in (speech_hits if len(q.split()) > 1 else raw_items + speech_hits):
-                iid = int(it.get("id") or 0)
-                if iid not in seen:
-                    seen.add(iid)
-                    merged.append(it)
-            for it in raw_items:
-                iid = int(it.get("id") or 0)
-                if iid not in seen:
-                    seen.add(iid)
-                    merged.append(it)
-            raw_items = merged[:10]
 
-    elapsed_ms = (time.monotonic() - t0) * 1000.0
-    if not raw_items:
-        return "fallback_not_found", [], elapsed_ms
-    if web_server._is_unpriced_item(raw_items[0]):
-        return "fallback_unpriced", raw_items, elapsed_ms
-    return ("exact_model_match" if model_tokens else "catalog_matched"), raw_items, elapsed_ms
+def _expected_identity(row: dict[str, Any], code: str, product: str) -> bool:
+    # 测试侧不复用被测的匹配函数。型号与品类必须同时匹配名称。
+    import unicodedata
+    name = unicodedata.normalize("NFKC", row["name"])
+    pattern = rf"(?<![a-z0-9._-]){re.escape(code)}(?![a-z0-9._+-]|\s+(?:plus|pro|max|mini|ultra)\b)"
+    return product in name and bool(re.search(pattern, name, re.I))
 
 
 def run_catalog_benchmark(db_path: Path | None = None, sample_limit: int = 100) -> dict[str, Any]:
     """对指定 SQLite 商品库（若无则使用公开预设库）跑可复核检索与护栏基准。"""
     tmp_dir: tempfile.TemporaryDirectory[str] | None = None
     source_label = "built-in preset (smart_home)"
-    if db_path and db_path.is_file():
+    if db_path and not db_path.is_file():
+        raise FileNotFoundError(db_path)
+    if db_path:
         st = storage_mod.GreeterStorage(db_path)
         source_label = f"local sqlite ({db_path.name})"
     else:
@@ -139,14 +110,13 @@ def run_catalog_benchmark(db_path: Path | None = None, sample_limit: int = 100) 
         for item in sampled:
             flag, hits, ms = _lookup_like_o5(st, str(item["name"]))
             latencies.append(ms)
-            hit_ids = [int(h["id"]) for h in hits[:5]]
+            hit_ids = [int(h["id"]) for h in hits[:5] if h.get("price") == item["price"]
+                       and flag in ("exact_model_match", "catalog_matched")]
             target_id = int(item["id"])
-            target_name = str(item["name"]).strip().lower()
-            hit_names = [str(h["name"]).strip().lower() for h in hits[:5]]
-            if hits and (int(hits[0]["id"]) == target_id or hit_names[0] == target_name):
+            if hit_ids and hit_ids[0] == target_id:
                 top1_hits += 1
                 top5_hits += 1
-            elif target_id in hit_ids or target_name in hit_names:
+            elif target_id in hit_ids:
                 top5_hits += 1
             else:
                 if len(sample_misses) < 5:
@@ -163,20 +133,18 @@ def run_catalog_benchmark(db_path: Path | None = None, sample_limit: int = 100) 
         model_passed = 0
         model_details: list[dict[str, Any]] = []
         for query, model_tok, kw in DEFAULT_EXACT_CASES:
-            # 判断库中是否有该型号商品
-            exists = any(
-                model_tok.lower() in (str(it["name"]) + " " + str(it["aliases"])).lower()
-                for it in all_items
-            )
-            if not exists:
+            expected = {row["id"]: row for row in all_items if _expected_identity(row, model_tok, kw)}
+            if not expected:
                 continue
             model_checked += 1
             flag, hits, ms = _lookup_like_o5(st, query)
             latencies.append(ms)
-            top1_text = (
-                (str(hits[0]["name"]) + " " + str(hits[0]["aliases"])).lower() if hits else ""
-            )
-            ok = bool(hits) and (model_tok.lower() in top1_text) and (kw.lower() in top1_text or model_tok.lower() in str(hits[0]["name"]).lower())
+            reference = expected.get(hits[0]["id"]) if hits else None
+            ok = bool(reference and len(hits) == 1 and (
+                (flag == "exact_model_match" and hits[0].get("price") == reference["price"])
+                or (flag == "fallback_unpriced" and not hits[0].get("price")
+                    and reference["price"] in ("", "待确认", "面议", "未定价"))
+            ))
             if ok:
                 model_passed += 1
             model_details.append(
@@ -185,7 +153,7 @@ def run_catalog_benchmark(db_path: Path | None = None, sample_limit: int = 100) 
                     "flag": flag,
                     "passed": ok,
                     "top1_name": hits[0]["name"] if hits else "",
-                    "top1_price": hits[0]["price"] if hits else "",
+                    "top1_price": hits[0].get("price", "") if hits else "",
                     "latency_ms": round(ms, 3),
                 }
             )
@@ -211,7 +179,7 @@ def run_catalog_benchmark(db_path: Path | None = None, sample_limit: int = 100) 
         for uitem in unpriced_items[:unpriced_tested]:
             flag, _hits, ms = _lookup_like_o5(st, str(uitem["name"]))
             latencies.append(ms)
-            if flag in ("fallback_unpriced", "fallback_not_found"):
+            if flag in ("fallback_unpriced", "fallback_not_found", "ambiguous_match") and not any(h.get("price") for h in _hits):
                 unpriced_blocked += 1
 
         return {
@@ -222,15 +190,15 @@ def run_catalog_benchmark(db_path: Path | None = None, sample_limit: int = 100) 
             "sampled_sku_eval": {
                 "tested": len(sampled),
                 "top1_hits": top1_hits,
-                "top1_accuracy_pct": round(top1_hits * 100.0 / max(1, len(sampled)), 1),
+                "top1_accuracy_pct": round(top1_hits * 100.0 / len(sampled), 1) if sampled else None,
                 "top5_hits": top5_hits,
-                "top5_accuracy_pct": round(top5_hits * 100.0 / max(1, len(sampled)), 1),
+                "top5_accuracy_pct": round(top5_hits * 100.0 / len(sampled), 1) if sampled else None,
                 "misses_sample": sample_misses,
             },
             "model_constraint_eval": {
                 "tested": model_checked,
                 "passed": model_passed,
-                "accuracy_pct": round(model_passed * 100.0 / max(1, model_checked), 1),
+                "accuracy_pct": round(model_passed * 100.0 / model_checked, 1) if model_checked else None,
                 "details": model_details,
             },
             "vague_guard_eval": {
@@ -245,7 +213,7 @@ def run_catalog_benchmark(db_path: Path | None = None, sample_limit: int = 100) 
                 "unpriced_tested": unpriced_tested,
                 "unpriced_blocked": unpriced_blocked,
                 "unpriced_block_rate_pct": (
-                    round(unpriced_blocked * 100.0 / unpriced_tested, 1) if unpriced_tested else 100.0
+                    round(unpriced_blocked * 100.0 / unpriced_tested, 1) if unpriced_tested else None
                 ),
             },
             "local_lookup_latency_ms": {
@@ -333,12 +301,20 @@ def main() -> int:
     vg = cb["vague_guard_eval"]
     ah = cb["anti_hallucination_eval"]
     lat = cb["local_lookup_latency_ms"]
-    print("=== DeskGreeter 可复核基准评测（门店场景高保真实测） ===")
+    print("=== DeskGreeter 商品检索与报价评测 ===")
     print(f"数据源: {cb['source']} | 启用 SKU: {cb['total_enabled_sku']} (已定价 {cb['priced_sku_count']} / 待确认 {cb['unpriced_sku_count']})")
-    print(f"1. 抽样精确检索 ({se['tested']} 款): Top-1 = {se['top1_hits']}/{se['tested']} ({se['top1_accuracy_pct']}%), Top-5 = {se['top5_hits']}/{se['tested']} ({se['top5_accuracy_pct']}%)")
-    print(f"2. 高频型号硬约束 ({mc['tested']} 款): {mc['passed']}/{mc['tested']} ({mc['accuracy_pct']}%)")
+    if se["tested"]:
+        print(f"1. 抽样核对商品与价格 {se['top1_hits']}/{se['tested']} ({se['top1_accuracy_pct']}%)")
+    else:
+        print("1. 没有已定价样本，未评测查价准确率")
+    if mc["tested"]:
+        print(f"2. 高频型号与品类 {mc['passed']}/{mc['tested']} ({mc['accuracy_pct']}%)")
+    else:
+        print("2. 库内没有指定的高频型号与品类")
     print(f"3. 宽泛词防盲猜拦截 ({vg['tested']} 例): {vg['blocked']}/{vg['tested']} ({vg['block_rate_pct']}%)")
-    print(f"4. 防胡报价兜底: 无记录拦截 {ah['ood_blocked']}/{ah['ood_tested']} ({ah['ood_block_rate_pct']}%), 未定价转人工 {ah['unpriced_blocked']}/{ah['unpriced_tested']} ({ah['unpriced_block_rate_pct']}%)")
+    unpriced = (f"未定价拦截 {ah['unpriced_blocked']}/{ah['unpriced_tested']} ({ah['unpriced_block_rate_pct']}%)"
+                if ah["unpriced_tested"] else "没有未定价样本")
+    print(f"4. 无记录拦截 {ah['ood_blocked']}/{ah['ood_tested']} ({ah['ood_block_rate_pct']}%), {unpriced}")
     print(f"5. 本地 SQLite 检索耗时: avg={lat['avg']} ms, P50={lat['p50']} ms, P95={lat['p95']} ms, max={lat['max']} ms")
     if "o5_log_summary" in result:
         ls = result["o5_log_summary"]

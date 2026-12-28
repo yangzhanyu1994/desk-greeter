@@ -67,11 +67,16 @@ def run_simulation(base_url: str, is_ephemeral: bool, end_events: Optional[List[
         record("get_shop_info", False, f"解析异常: {exc}")
 
     # 2a. lookup_catalog（命中）
-    hit_query = "拿铁" if is_ephemeral else ""
+    hit_query = "拿铁"
+    if not is_ephemeral:
+        _, payload = _http_request(base_url, "GET", "/api/catalog")
+        hit_query = next((it["name"] for it in json.loads(payload).get("items", []) if it.get("enabled")), "")
     st, raw = _http_request(base_url, "POST", "/api/tools/lookup_catalog", {"query": hit_query})
     try:
         d = json.loads(raw.decode("utf-8"))
         ok = st == 200 and d.get("ok") is True and d.get("count", 0) >= 1
+        if is_ephemeral:
+            ok = ok and d.get("quote_verified") is True and "26元" in d.get("quote_text", "")
         record("lookup_catalog(命中)", ok, f"HTTP {st}, query={hit_query!r}, count={d.get('count')}")
     except Exception as exc:
         record("lookup_catalog(命中)", False, f"解析异常: {exc}")
@@ -82,7 +87,7 @@ def run_simulation(base_url: str, is_ephemeral: bool, end_events: Optional[List[
     try:
         d = json.loads(raw.decode("utf-8"))
         note = str(d.get("note") or "")
-        ok = st == 200 and d.get("ok") is True and d.get("count") == 0 and ("请勿猜测" in note or "老板" in note)
+        ok = st == 200 and d.get("ok") is True and d.get("count") == 0 and d.get("quote_verified") is False and "老板" in note
         record("lookup_catalog(未命中防胡报价)", ok, f"HTTP {st}, count={d.get('count')}, note={note!r}")
     except Exception as exc:
         record("lookup_catalog(未命中防胡报价)", False, f"解析异常: {exc}")

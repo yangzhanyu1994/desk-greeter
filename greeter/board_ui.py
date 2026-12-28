@@ -80,6 +80,7 @@ class BoardViewState:
     today_visitors: int = 0
     mode: str = "STANDBY"
     notice_text: str = ""
+    waiting_owner: bool = False
     qr_path: str = DEFAULT_QR_PATH
     matched_item_name: str = ""
     matched_item_price: str = ""
@@ -387,7 +388,11 @@ class BoardUI:
             accent = teal
             accent_soft = teal
             pill_label = "接待中"
-            if view.matched_item_name:
+            if view.notice_text:
+                role_tag = "联系店长" if view.waiting_owner else "店长电话"
+                hero_title = "请稍候..." if view.waiting_owner else "联系结果"
+                default_sub = view.notice_text
+            elif view.matched_item_name:
                 accent = gold
                 accent_soft = gold_bright
                 role_tag = "已识别商品"

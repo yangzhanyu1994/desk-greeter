@@ -18,6 +18,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from greeter import owner_reply
+
 SUPPORTED_CHANNELS = (
     "feishu",
     "wecom",
@@ -248,6 +250,7 @@ class Notifier:
         self._agenthand_auth_path = (
             Path(agenthand_auth_path) if agenthand_auth_path is not None else DEFAULT_AGENTHAND_AUTH_PATH
         )
+        self._auth_lock = threading.Lock()
         self._agenthand_sender = agenthand_sender or _default_auth_http_sender
         self._lock = threading.Lock()
         self._last_sent: dict[tuple[str, str], float] = {}
@@ -295,6 +298,7 @@ class Notifier:
         key: str | None = None,
         metadata: dict[str, Any] | None = None,
         bypass_cooldown: bool = False,
+        ticket: owner_reply.Ticket | None = None,
     ) -> tuple[bool, str, str]:
         """发送一条通知，返回结构化三元组 (ok, channel, detail)。"""
         norm_channel = (channel or "").strip().lower()
@@ -322,10 +326,12 @@ class Notifier:
                 )
             ok, detail = self._send_agenthand_call(
                 target_number=clean_url,
+                ticket=ticket,
                 title=title,
                 message=message,
             )
-            if not ok:
+            # 网络失败时手机可能已经拨出，接待过程中保留冷却，避免再次呼叫。
+            if not ok and ticket is None:
                 self._rollback_cooldown(norm_channel, dedupe_key, bypass_cooldown)
             return ok, norm_channel, detail
 
@@ -427,98 +433,116 @@ class Notifier:
             pass
         return True
 
+    def _agenthand_rpc(self, tool: str, args: dict[str, Any], deadline: float | None = None) -> dict[str, Any]:
+        """共享 OAuth 刷新与 JSON/SSE 解码。读操作可重试，外呼仅在确定 401 后刷新一次。"""
+        def timeout() -> float:
+            if deadline is None:
+                return max(12.0, self.timeout_seconds)
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                raise TimeoutError()
+            return min(12.0 if tool == "call_dial" else 5.0, remaining)
+
+        def read_auth() -> dict[str, Any]:
+            auth = json.loads(self._agenthand_auth_path.read_text(encoding="utf-8"))
+            if not isinstance(auth, dict) or not auth.get("mcp_url") or not auth.get("access_token"):
+                raise ValueError("invalid auth")
+            return auth
+
+        with self._auth_lock:
+            auth = read_auth()
+            issued = int(auth.get("obtained_at") or 0)
+            expires = int(auth.get("expires_in") or 0)
+            if issued and expires and time.time() >= issued + expires - 300:
+                self._refresh_agenthand_token(auth, timeout())
+
+        body = json.dumps({
+            "jsonrpc": "2.0", "id": time.time_ns() % 1000000000, "method": "tools/call",
+            "params": {"name": tool, "arguments": args},
+        }, ensure_ascii=False).encode("utf-8")
+
+        def invoke() -> tuple[int, str]:
+            return self._agenthand_sender(auth["mcp_url"], body, {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+                "Authorization": "Bearer " + auth["access_token"],
+            }, timeout())
+
+        status, raw = invoke()
+        if status == 401:
+            with self._auth_lock:
+                latest = read_auth()
+                if latest["access_token"] == auth["access_token"]:
+                    if not self._refresh_agenthand_token(latest, timeout()):
+                        raise ValueError("refresh refused")
+                auth = latest
+            status, raw = invoke()
+        if not 200 <= status < 300:
+            raise OSError("MCP HTTP failure")
+        lines = [line[5:].strip() for line in raw.splitlines() if line.startswith("data:")]
+        for chunk in reversed(lines or [raw]):
+            if not chunk or chunk == "[DONE]":
+                continue
+            envelope = json.loads(chunk)
+            if not isinstance(envelope, dict) or envelope.get("error"):
+                raise ValueError("RPC error")
+            if "result" not in envelope:
+                continue
+            result = envelope["result"]
+            if not isinstance(result, dict) or result.get("isError"):
+                raise ValueError("tool error")
+            value = result.get("structuredContent")
+            if value is None:
+                blocks = result.get("content")
+                if not isinstance(blocks, list) or not blocks or not isinstance(blocks[0], dict):
+                    raise ValueError("missing result")
+                payload = str(blocks[0].get("text") or "").strip()
+                # 旧版仅返回 dialing，不能用它匹配来电。
+                value = {"ok": True} if tool == "call_dial" and payload == "dialing" else json.loads(payload)
+            if not isinstance(value, dict) or value.get("error_code") or value.get("ok") is False:
+                raise ValueError("tool refused")
+            return value
+        raise ValueError("empty response")
+
+    def read_call(self, tool: str, args: dict[str, Any], deadline: float) -> dict[str, Any]:
+        if tool not in ("call_status", "call_summaries"):
+            raise ValueError("read calls only")
+        try:
+            return self._agenthand_rpc(tool, args, deadline)
+        except Exception:
+            # 不向 HTTP 响应和日志传播令牌、通讯录、其他通话记录或网络错误正文。
+            raise OSError("call read failed") from None
+
     def _send_agenthand_call(
         self,
         target_number: str,
         title: str,
         message: str,
+        ticket: owner_reply.Ticket | None = None,
     ) -> tuple[bool, str]:
-        """调用 AgentHand MCP call_dial 工具发起外呼 AI 电话通知。"""
-        masked_target = mask_webhook_url(target_number)
+        masked = mask_webhook_url(target_number)
         if not self._agenthand_auth_path.is_file():
-            return False, f"未找到 AgentHand 授权文件，请先完成配对 ({masked_target})"
-        try:
-            auth = json.loads(self._agenthand_auth_path.read_text(encoding="utf-8"))
-        except Exception:
-            return False, f"AgentHand 授权文件读取失败 ({masked_target})"
-
-        mcp_url = str(auth.get("mcp_url") or "").strip()
-        access_token = str(auth.get("access_token") or "").strip()
-        if not mcp_url or not access_token:
-            return False, f"AgentHand 授权配置不完整 ({masked_target})"
-
-        timeout = max(self.timeout_seconds, 12.0)
-        obtained_at = int(auth.get("obtained_at") or 0)
-        expires_in = int(auth.get("expires_in") or 0)
-        if obtained_at and expires_in and (time.time() >= obtained_at + expires_in - 300):
-            self._refresh_agenthand_token(auth, timeout)
-            access_token = str(auth.get("access_token") or access_token)
-
+            return False, f"未找到 AgentHand 授权文件，请先完成配对 ({masked})"
         opening = _build_agenthand_opening(title, message)
-        rpc_body = json.dumps(
-            {
-                "jsonrpc": "2.0",
-                "id": int(time.time() * 1000) % 1000000,
-                "method": "tools/call",
-                "params": {
-                    "name": "call_dial",
-                    "arguments": {
-                        "number": target_number,
-                        "opening": opening,
-                        "goal": "向老板清晰播报松果前台的访客留资或门店呼叫信息，确认收到后礼貌结束通话。",
-                    },
-                },
-            },
-            ensure_ascii=False,
-        ).encode("utf-8")
-
-        def _invoke(token: str) -> tuple[int, str]:
-            return self._agenthand_sender(
-                mcp_url,
-                rpc_body,
-                {
-                    "Content-Type": "application/json",
-                    "Accept": "application/json, text/event-stream",
-                    "Authorization": f"Bearer {token}",
-                },
-                timeout,
-            )
-
+        goal = "向老板清晰播报松果前台的访客留资或门店呼叫信息，确认收到后礼貌结束通话。"
+        if ticket is not None:
+            opening = opening.removesuffix("请您及时处理。")[:260] + owner_reply.OPENING
+            goal = owner_reply.GOAL
         try:
-            status, raw = _invoke(access_token)
-            if status == 401 and self._refresh_agenthand_token(auth, timeout):
-                access_token = str(auth.get("access_token") or "")
-                status, raw = _invoke(access_token)
-        except Exception as exc:
-            safe_err = str(exc).replace(access_token, "***").replace(target_number, masked_target)[:200]
-            return False, f"AgentHand 外呼请求失败: {safe_err} ({masked_target})"
-
-        if not (200 <= status < 300):
-            return False, f"AgentHand 接口返回 HTTP {status} ({masked_target})"
-
-        text = raw.strip()
-        if "data:" in text:
-            for line in text.splitlines():
-                if line.startswith("data:"):
-                    text = line[5:].strip()
-        try:
-            parsed = json.loads(text) if text else {}
-        except json.JSONDecodeError:
-            return True, f"已发起 AgentHand 外呼 ({masked_target})"
-
-        if isinstance(parsed, dict) and parsed.get("error"):
-            err_msg = str(parsed["error"].get("message") if isinstance(parsed["error"], dict) else parsed["error"])
-            return False, f"AgentHand 调用失败: {err_msg[:160]} ({masked_target})"
-
-        result = parsed.get("result") if isinstance(parsed, dict) else None
-        if isinstance(result, dict) and result.get("isError"):
-            content = result.get("content") or []
-            err_detail = ""
-            if content and isinstance(content[0], dict):
-                err_detail = str(content[0].get("text") or "")[:160]
-            return False, f"AgentHand 拨号失败: {err_detail or 'unknown'} ({masked_target})"
-
-        return True, f"已通过 AgentHand 发起外呼 ({masked_target})"
+            result = self._agenthand_rpc("call_dial", {
+                "number": target_number, "opening": opening, "goal": goal,
+            }, ticket.deadline if ticket else None)
+        except Exception:
+            return False, f"AgentHand 未确认外呼状态，请检查手机，勿重复拨号 ({masked})"
+        if result.get("ok") is not True or result.get("outcome", "sent") != "sent" or result.get("scheduled"):
+            return False, f"AgentHand 未确认立即外呼 ({masked})"
+        if ticket is not None:
+            ticket.target = target_number
+            call_id = result.get("call_id")
+            ticket.call_id = call_id.strip() if isinstance(call_id, str) else ""
+            ticket.contact = str(result.get("matched_contact") or "")
+            ticket.tail = str(result.get("matched_tail") or "")
+        return True, f"已通过 AgentHand 发起外呼 ({masked})"
 
     def send_from_settings(
         self,
