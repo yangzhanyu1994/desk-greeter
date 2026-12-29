@@ -783,13 +783,16 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
-        <h2 style="margin:0;">晚间留资盘点（闭店自动汇总）</h2>
-        <div style="display:flex;gap:8px;">
-          <button type="button" class="btn" id="btnRefreshReview">刷新盘点</button>
-          <button type="button" class="btn" id="btnCopyReview">复制脱敏日报</button>
+        <h2 style="margin:0;">经营复盘与留资盘点（日 / 周 / 月）</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" data-review-period="day" id="btnReviewDay">当日</button>
+          <button type="button" class="btn" data-review-period="week" id="btnReviewWeek">近7日周报</button>
+          <button type="button" class="btn" data-review-period="month" id="btnReviewMonth">本月汇总</button>
+          <button type="button" class="btn" id="btnRefreshReview">刷新</button>
+          <button type="button" class="btn" id="btnCopyReview">复制脱敏报表</button>
         </div>
       </div>
-      <div id="dailyReviewBox" class="hint" style="margin-top:0;white-space:pre-line;line-height:1.6;">正在汇总今日接待、待跟进留资、热问商品与未命中缺货词...</div>
+      <div id="dailyReviewBox" class="hint" style="margin-top:0;white-space:pre-line;line-height:1.6;">正在汇总接待人次、留资转化、待跟进线索、兴趣商品热度与选品缺口...</div>
     </div>
 
     <div class="card">
@@ -971,6 +974,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
       <div class="field">
+        <label for="aqaraVoicePassphrase">店长专属口令（可选，推荐设置；留空保持原值，永不回显）</label>
+        <input id="aqaraVoicePassphrase" type="password" placeholder="例如：火星一号 / 芝麻开门（语音触发开闭店前核验）">
+      </div>
+      <div class="field">
         <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
           <input type="checkbox" id="aqaraEnabled">
           <span>启用 Aqara MCP 开店 / 闭店场景联动</span>
@@ -978,6 +985,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:6px;">
           <input type="checkbox" id="aqaraAllowVoice">
           <span>允许语音口令直接触发开闭店场景（默认关闭，防访客误触发）</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="aqaraClearPassphrase">
+          <span>保存时清空已设置的专属口令</span>
         </label>
         <div class="hint" id="aqaraStatusHint">状态：加载中...</div>
       </div>
@@ -2324,6 +2335,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         if ($('aqaraCloseScene') && st.close_scene_id) $('aqaraCloseScene').value = st.close_scene_id;
         var parts = [];
         parts.push(st.enabled ? '已启用' : '未启用');
+        parts.push(st.allow_voice_control ? '已授权语音直控' : '语音直控已锁定');
+        parts.push(st.has_voice_passphrase ? '已设专属口令' : '未设专属口令');
         parts.push(st.has_mcp_url ? ('端点 ' + (st.mcp_url_masked || '已配置')) : '未填地址');
         parts.push(st.has_token ? 'Token 已保存' : '未配置 Token');
         $('aqaraStatusHint').textContent = '状态：' + parts.join(' · ');
@@ -2335,6 +2348,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         var payload = {
           enabled: !!($('aqaraEnabled') && $('aqaraEnabled').checked),
           allow_voice_control: !!($('aqaraAllowVoice') && $('aqaraAllowVoice').checked),
+          voice_passphrase: $('aqaraVoicePassphrase') ? $('aqaraVoicePassphrase').value.trim() : '',
+          clear_passphrase: !!($('aqaraClearPassphrase') && $('aqaraClearPassphrase').checked),
           mcp_url: $('aqaraMcpUrl').value.trim(),
           token: $('aqaraMcpToken').value.trim(),
           open_scene_id: $('aqaraOpenScene').value.trim(),
@@ -2344,6 +2359,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         apiJson('/api/aqara/config', { method: 'POST', body: JSON.stringify(payload) })
           .then(function() {
             $('aqaraMcpToken').value = '';
+            if ($('aqaraVoicePassphrase')) $('aqaraVoicePassphrase').value = '';
+            if ($('aqaraClearPassphrase')) $('aqaraClearPassphrase').checked = false;
             showToast('Aqara 场景配置已保存', 'ok');
             loadAqaraStatus();
           })
@@ -2383,18 +2400,31 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     loadAqaraStatus();
 
     var lastReviewText = '';
-    function loadDailyReview() {
+    var currentReviewPeriod = 'day';
+    function loadDailyReview(period) {
+      if (period) currentReviewPeriod = period;
       if (!$('dailyReviewBox')) return;
-      apiJson('/api/daily_review').then(function(res) {
+      var btns = document.querySelectorAll('[data-review-period]');
+      for (var i = 0; i < btns.length; i++) {
+        var p = btns[i].getAttribute('data-review-period');
+        btns[i].className = p === currentReviewPeriod ? 'btn btn-primary' : 'btn';
+      }
+      apiJson('/api/daily_review?period=' + encodeURIComponent(currentReviewPeriod)).then(function(res) {
         var rev = res.review || {};
         lastReviewText = rev.report_text || '';
-        $('dailyReviewBox').textContent = lastReviewText || '今日暂无接待或留资数据。';
+        $('dailyReviewBox').textContent = lastReviewText || '当前周期暂无接待或留资数据。';
       }).catch(function() {
-        $('dailyReviewBox').textContent = '晚间盘点加载失败，请点击刷新重试。';
+        $('dailyReviewBox').textContent = '经营复盘加载失败，请点击刷新重试。';
+      });
+    }
+    var reviewPeriodBtns = document.querySelectorAll('[data-review-period]');
+    for (var rp = 0; rp < reviewPeriodBtns.length; rp++) {
+      reviewPeriodBtns[rp].addEventListener('click', function() {
+        loadDailyReview(this.getAttribute('data-review-period'));
       });
     }
     if ($('btnRefreshReview')) {
-      $('btnRefreshReview').addEventListener('click', loadDailyReview);
+      $('btnRefreshReview').addEventListener('click', function() { loadDailyReview(); });
     }
     if ($('btnCopyReview')) {
       $('btnCopyReview').addEventListener('click', function() {
@@ -3595,9 +3625,10 @@ def _make_handler_class(ctx: WebAppContext):
 
                 if path == "/api/daily_review":
                     day = (qs.get("date") or [""])[0].strip()
+                    period = (qs.get("period") or ["day"])[0].strip().lower()
                     self._send_json(
                         HTTPStatus.OK,
-                        {"ok": True, "review": aqara_mcp.build_daily_review(ctx.storage, date_prefix=day)},
+                        {"ok": True, "review": aqara_mcp.build_period_review(ctx.storage, period=period, anchor_date=day)},
                     )
                     return
 
@@ -4090,11 +4121,21 @@ def _make_handler_class(ctx: WebAppContext):
                     items = [ctx.attach_image_url(it) for it in quote.items]
                     if quote.item is not None:
                         updated = ctx.set_last_matched_item(quote.item, seq=lookup_seq, session_id=lookup_sid)
+                        if hasattr(ctx.storage, "record_product_metric"):
+                            try:
+                                ctx.storage.record_product_metric("hot", str(quote.item.get("name") or query))
+                            except Exception:
+                                pass
                         if updated and callable(ctx.on_catalog_matched):
                             try:
                                 ctx.on_catalog_matched(quote.item)
                             except Exception:
                                 pass
+                    elif query and quote.flag == "fallback_not_found" and hasattr(ctx.storage, "record_product_metric"):
+                        try:
+                            ctx.storage.record_product_metric("missing", query)
+                        except Exception:
+                            pass
                     elapsed_ms = (time.monotonic() - t0) * 1000.0
                     ctx.record_trace(
                         stage="o5_tool_call",
@@ -4271,8 +4312,15 @@ def _make_handler_class(ctx: WebAppContext):
                     t0 = time.monotonic()
                     body = self._read_json()
                     action = str(body.get("action") or "").strip().lower()
+                    passphrase = str(body.get("passphrase") or "").strip()
                     cfg_path = ctx.data_dir / "aqara_mcp.json"
-                    res = aqara_mcp.run_shop_scene(ctx.storage, action, config_path=cfg_path, source="voice")
+                    res = aqara_mcp.run_shop_scene(
+                        ctx.storage,
+                        action,
+                        config_path=cfg_path,
+                        source="voice",
+                        passphrase=passphrase,
+                    )
                     flag = "ok" if res.get("ok") else str(res.get("scene_status") or "error")
                     ctx.record_trace(
                         stage="o5_tool_call",

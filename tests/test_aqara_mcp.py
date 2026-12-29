@@ -235,6 +235,109 @@ class TestAqaraMcp(unittest.TestCase):
             self.assertIn("D6V 手机壳", rev["speech"])
             self.assertIn("5 条尚未通知跟进", rev["speech"])
 
+    def test_voice_passphrase_protection_and_redaction(self) -> None:
+        aqara_mcp.reset_scene_cooldown()
+        calls = 0
+
+        def fake_post(_u: str, body: bytes, _h: dict[str, str], _t: float) -> tuple[int, str]:
+            nonlocal calls
+            calls += 1
+            req = json.loads(body.decode("utf-8"))
+            return 200, json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"content": [{"type": "text", "text": '{"ok": true}'}]}})
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / "aqara_mcp.json"
+            aqara_mcp.save_aqara_config(
+                {
+                    "enabled": True,
+                    "allow_voice_control": True,
+                    "voice_passphrase": "火星一号",
+                    "mcp_url": "https://example.aqara.invalid/mcp",
+                    "token": "tok_phrase_test",
+                    "open_scene_id": "scn_open_1",
+                },
+                config_path=cfg_path,
+            )
+            pub = aqara_mcp.get_public_aqara_status(cfg_path)
+            self.assertTrue(pub["has_voice_passphrase"])
+            self.assertNotIn("火星一号", json.dumps(pub, ensure_ascii=False))
+
+            with storage.GreeterStorage(":memory:") as st:
+                r_missing = aqara_mcp.run_shop_scene(st, "open_shop", config_path=cfg_path, http_post=fake_post, source="voice")
+                self.assertFalse(r_missing["ok"])
+                self.assertEqual(r_missing["scene_status"], "passphrase_required")
+                self.assertEqual(calls, 0)
+
+                r_wrong = aqara_mcp.run_shop_scene(
+                    st, "open_shop", config_path=cfg_path, http_post=fake_post, source="voice", passphrase="地球二号"
+                )
+                self.assertFalse(r_wrong["ok"])
+                self.assertEqual(r_wrong["scene_status"], "passphrase_invalid")
+                self.assertEqual(calls, 0)
+
+                # 允许带标点/空格的语音识别结果通过归一化核验
+                r_ok = aqara_mcp.run_shop_scene(
+                    st, "open_shop", config_path=cfg_path, http_post=fake_post, source="voice", passphrase="火星 一号！"
+                )
+                self.assertTrue(r_ok["ok"])
+                self.assertEqual(r_ok["scene_status"], "executed")
+                self.assertEqual(calls, 1)
+
+    def test_period_review_day_week_month_persists_beyond_trace_limit(self) -> None:
+        with storage.GreeterStorage(":memory:") as st:
+            # 模拟跨日、跨周、跨月留资与持久化兴趣商品/缺口词
+            with st._lock:
+                st._conn.execute(
+                    "INSERT INTO visitor_sessions (started_at, trigger_type, duration_sec) VALUES (?, ?, ?)",
+                    ("2026-12-29T10:00:00", "vision_auto", 60.0),
+                )
+                st._conn.execute(
+                    "INSERT INTO visitor_sessions (started_at, trigger_type, duration_sec) VALUES (?, ?, ?)",
+                    ("2026-12-25T11:00:00", "vision_auto", 40.0),
+                )
+                st._conn.execute(
+                    "INSERT INTO visitor_sessions (started_at, trigger_type, duration_sec) VALUES (?, ?, ?)",
+                    ("2026-12-05T09:00:00", "touch_button", 50.0),
+                )
+                st._conn.execute(
+                    "INSERT INTO leads (created_at, visitor_name, contact, intent, notified) VALUES (?, ?, ?, ?, ?)",
+                    ("2026-12-29T10:05:00", "王五", "13800001111", "网关M200", 0),
+                )
+                st._conn.execute(
+                    "INSERT INTO leads (created_at, visitor_name, contact, intent, notified) VALUES (?, ?, ?, ?, ?)",
+                    ("2026-12-25T11:10:00", "赵六", "13900002222", "窗帘电机", 1),
+                )
+                st._conn.execute(
+                    "INSERT INTO leads (created_at, visitor_name, contact, intent, notified) VALUES (?, ?, ?, ?, ?)",
+                    ("2026-12-05T09:10:00", "孙七", "13700003333", "智能门锁", 1),
+                )
+                st._conn.commit()
+            st.record_product_metric("hot", "网关M200", date_str="2026-12-29", increment=3)
+            st.record_product_metric("hot", "网关M200", date_str="2026-12-25", increment=4)
+            st.record_product_metric("hot", "智能门锁D200", date_str="2026-12-05", increment=10)
+            st.record_product_metric("missing", "全屋定制调光", date_str="2026-12-25", increment=2)
+
+            day_rev = aqara_mcp.build_period_review(st, period="day", anchor_date="2026-12-29")
+            self.assertEqual(day_rev["sessions_count"], 1)
+            self.assertEqual(day_rev["leads_count"], 1)
+            self.assertEqual(day_rev["pending_leads_count"], 1)
+            self.assertEqual(day_rev["hot_queries"][0], {"name": "网关M200", "count": 3})
+
+            week_rev = aqara_mcp.build_period_review(st, period="week", anchor_date="2026-12-29")
+            self.assertEqual(week_rev["start_date"], "2026-12-23")
+            self.assertEqual(week_rev["sessions_count"], 2)
+            self.assertEqual(week_rev["leads_count"], 2)
+            self.assertEqual(week_rev["hot_queries"][0], {"name": "网关M200", "count": 7})
+            self.assertEqual(week_rev["missing_queries"][0], {"query": "全屋定制调光", "count": 2})
+
+            month_rev = aqara_mcp.build_period_review(st, period="month", anchor_date="2026-12-29")
+            self.assertEqual(month_rev["start_date"], "2026-12-01")
+            self.assertEqual(month_rev["sessions_count"], 3)
+            self.assertEqual(month_rev["leads_count"], 3)
+            self.assertEqual(month_rev["conversion_rate"], 100.0)
+            self.assertEqual(month_rev["hot_queries"][0], {"name": "智能门锁D200", "count": 10})
+            self.assertIn("销售与备货建议", month_rev["report_text"])
+
 
 if __name__ == "__main__":
     unittest.main()

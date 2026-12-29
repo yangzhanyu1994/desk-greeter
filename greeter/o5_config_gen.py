@@ -196,8 +196,9 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
         (
             "【Aqara 门店开店 / 闭店场景（仅店长口令触发）】\n"
             "- 只有听到店长明确说“早上好松果，准备开始营业”或“开店营业”时，才调用 run_shop_scene(action=\"open_shop\")，启动开店场景并将门店切换为营业中；\n"
-            "- 只有听到店长明确说“松果，下班了”“准备闭店”或“开始打烊”时，才调用 run_shop_scene(action=\"close_shop\")，启动闭店场景（关闭全屋灯光、摄像头安防就位）并将门店切换为已打烊；\n"
-            "- 普通顾客问价或闲聊时严禁调用 run_shop_scene；收到结果后严格按返回的 say 如实告知，未配置或触发失败时严禁谎称“已开灯 / 已关灯 / 安防已就位”。"
+            "- 只有听到店长明确说“松果，下班了”“准备闭店”或“开始打烊”时，才调用 run_shop_scene(action=\"close_shop\")，启动闭店场景并将门店切换为已打烊；\n"
+            "- 若店长设置了专属口令或工具提示需要口令核验，必须先请店长亲口说出专属口令，再将其原样填入 passphrase 参数；严禁猜测或编造口令；\n"
+            "- 普通顾客问价或闲聊时严禁调用 run_shop_scene；收到结果后严格按返回的 say 如实告知，未配置、未授权或触发失败时严禁谎称“已开灯 / 已关灯 / 安防已就位”。"
         ),
     ]
     if faq_block:
@@ -325,7 +326,7 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
         },
         {
             "name": "run_shop_scene",
-            "description": "仅在店长明确说出“早上好松果，准备开始营业”（open_shop）或“松果，下班了”（close_shop）时调用，通过 Aqara MCP 触发已绑定的开店/闭店白名单场景并切换门店营业状态。严禁用于普通顾客对话。",
+            "description": "仅在店长明确说出“早上好松果，准备开始营业”（open_shop）或“松果，下班了”（close_shop）时调用，通过 Aqara MCP 触发已绑定的开店/闭店白名单场景并切换门店营业状态。若配置了专属口令，须传入店长亲口说出的 passphrase。严禁用于普通顾客对话。",
             "url": f"{prefix}/run_shop_scene",
             "foreground": True,
             "background": False,
@@ -336,8 +337,12 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
                     "action": {
                         "type": "string",
                         "enum": ["open_shop", "close_shop"],
-                        "description": "open_shop=开店营业，close_shop=闭店下班（关灯并启用摄像头安防）",
-                    }
+                        "description": "open_shop=开店营业，close_shop=闭店下班",
+                    },
+                    "passphrase": {
+                        "type": "string",
+                        "description": "可选：店长亲口说出的专属触发口令（若未说出请留空，严禁猜测）",
+                    },
                 },
                 "required": ["action"],
                 "additionalProperties": False,

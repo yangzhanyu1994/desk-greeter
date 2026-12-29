@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -20,7 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -104,6 +105,7 @@ def load_aqara_config(config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH) -> di
     default = {
         "enabled": False,
         "allow_voice_control": False,
+        "voice_passphrase": "",
         "mcp_url": "",
         "token": "",
         "open_scene_id": "",
@@ -135,6 +137,12 @@ def save_aqara_config(
         current["enabled"] = bool(updates.get("enabled"))
     if "allow_voice_control" in updates:
         current["allow_voice_control"] = bool(updates.get("allow_voice_control"))
+    if "voice_passphrase" in updates:
+        phrase = str(updates.get("voice_passphrase") or "").strip()
+        if phrase:
+            current["voice_passphrase"] = phrase
+    if updates.get("clear_passphrase"):
+        current["voice_passphrase"] = ""
     if "mcp_url" in updates:
         url_val = str(updates.get("mcp_url") or "").strip()
         current["mcp_url"] = _validate_mcp_url(url_val) if url_val else ""
@@ -175,6 +183,7 @@ def get_public_aqara_status(config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH)
     return {
         "enabled": bool(cfg.get("enabled")),
         "allow_voice_control": bool(cfg.get("allow_voice_control")),
+        "has_voice_passphrase": bool(str(cfg.get("voice_passphrase") or "").strip()),
         "mcp_url_masked": _mask_endpoint(str(cfg.get("mcp_url") or "")),
         "has_mcp_url": bool(str(cfg.get("mcp_url") or "").strip()),
         "has_token": bool(str(cfg.get("token") or "").strip()),
@@ -389,43 +398,86 @@ class AqaraMcpClient:
         raise ValueError("Aqara 场景执行回执格式异常")
 
 
-def build_daily_review(storage: Any, date_prefix: str = "") -> dict[str, Any]:
-    """汇总当日晚间留资盘点（纯本地只读聚合，自动脱敏姓名/联系方式）。"""
-    day = str(date_prefix or datetime.now().strftime("%Y-%m-%d")).strip()
-    sessions_today = 0
-    leads_today = 0
-    if storage is not None and hasattr(storage, "get_today_stats"):
+_PASSPHRASE_PUNCT_RE = re.compile(r"[\s,，。！!？?、:：;；“”\"'「」()（）-]+")
+
+
+def _normalize_passphrase(text: str) -> str:
+    """归一化语音口令（忽略空白与常见标点、不区分英文字母大小写），提升语音识别容错。"""
+    return _PASSPHRASE_PUNCT_RE.sub("", str(text or "").strip()).lower()
+
+
+def _resolve_period_range(period: str, anchor_date: str = "") -> tuple[str, str, str, str]:
+    """解析统计周期，返回 (norm_period, label, start_date, end_date)。"""
+    norm = str(period or "day").strip().lower()
+    if norm not in ("day", "week", "month"):
+        norm = "day"
+    raw = str(anchor_date or "").strip()[:10]
+    try:
+        end_dt = datetime.strptime(raw, "%Y-%m-%d") if raw else datetime.now()
+    except ValueError:
+        end_dt = datetime.now()
+    end_str = end_dt.strftime("%Y-%m-%d")
+    if norm == "day":
+        return "day", "当日", end_str, end_str
+    if norm == "week":
+        start_str = (end_dt - timedelta(days=6)).strftime("%Y-%m-%d")
+        return "week", "近7日周报", start_str, end_str
+    start_str = end_dt.replace(day=1).strftime("%Y-%m-%d")
+    return "month", "本月汇总", start_str, end_str
+
+
+def build_period_review(
+    storage: Any,
+    period: str = "day",
+    anchor_date: str = "",
+) -> dict[str, Any]:
+    """按日 / 周 / 月全量汇总门店接待、留资转化、兴趣商品与缺口词，生成脱敏经营复盘。"""
+    norm_period, period_label, start_date, end_date = _resolve_period_range(period, anchor_date)
+    sessions_count = 0
+    avg_duration_sec = 0.0
+    leads_count = 0
+    if storage is not None:
         try:
-            st = storage.get_today_stats() or {}
-            sessions_today = int(st.get("sessions_count") or st.get("sessions_today") or 0)
-            leads_today = int(st.get("leads_count") or st.get("leads_today") or 0)
+            if hasattr(storage, "get_period_stats"):
+                st = storage.get_period_stats(start_date, end_date) or {}
+                sessions_count = int(st.get("sessions_count") or 0)
+                avg_duration_sec = float(st.get("avg_duration_sec") or 0.0)
+                leads_count = int(st.get("leads_count") or 0)
+            elif norm_period == "day" and hasattr(storage, "get_today_stats"):
+                st = storage.get_today_stats(end_date) or {}
+                sessions_count = int(st.get("sessions_count") or st.get("sessions_today") or 0)
+                avg_duration_sec = float(st.get("avg_duration_sec") or 0.0)
+                leads_count = int(st.get("leads_count") or st.get("leads_today") or 0)
         except Exception:
             pass
 
     pending_leads: list[dict[str, str]] = []
-    notified_today = 0
-    today_lead_count = 0
+    notified_count = 0
+    lead_total = 0
     if storage is not None:
         try:
-            if hasattr(storage, "list_leads_by_date"):
-                lead_rows = storage.list_leads_by_date(day) or []
+            if hasattr(storage, "list_leads_between"):
+                lead_rows = storage.list_leads_between(start_date, end_date) or []
+            elif norm_period == "day" and hasattr(storage, "list_leads_by_date"):
+                lead_rows = storage.list_leads_by_date(end_date) or []
             elif hasattr(storage, "list_recent_leads"):
                 lead_rows = storage.list_recent_leads(limit=1000) or []
             else:
                 lead_rows = []
             for row in lead_rows:
                 created = str(row.get("created_at") or "")
-                if day and not created.startswith(day):
+                cday = created[:10]
+                if not (start_date <= cday <= end_date):
                     continue
-                today_lead_count += 1
+                lead_total += 1
                 if row.get("notified"):
-                    notified_today += 1
+                    notified_count += 1
                 else:
                     raw_name = str(row.get("visitor_name") or "未留名")
                     raw_intent = _ADDR_RE.sub("[地址已脱敏]", str(row.get("intent") or "咨询意向"))
                     pending_leads.append(
                         {
-                            "created_at": created[11:16] if len(created) >= 16 else created,
+                            "created_at": created[5:16] if len(created) >= 16 else created,
                             "visitor": storage_mod.mask_visitor_name(raw_name),
                             "contact": storage_mod.mask_contact(str(row.get("contact") or "")),
                             "intent": storage_mod.sanitize_trace_text(raw_intent, 60),
@@ -433,16 +485,29 @@ def build_daily_review(storage: Any, date_prefix: str = "") -> dict[str, Any]:
                     )
         except Exception:
             pass
-    if today_lead_count > leads_today:
-        leads_today = today_lead_count
+    if lead_total > leads_count:
+        leads_count = lead_total
 
-    hot_queries: Counter[str] = Counter()
-    missing_queries: Counter[str] = Counter()
-    if storage is not None and hasattr(storage, "list_model_traces"):
+    # 优先读取不受 300 条滚动上限影响的持久化 daily_product_metrics；若为空则回退聚合 model_traces
+    hot_top: list[dict[str, Any]] = []
+    missing_top: list[dict[str, Any]] = []
+    if storage is not None and hasattr(storage, "get_product_metrics"):
+        try:
+            hot_rows = storage.get_product_metrics(start_date, end_date, "hot", limit=5) or []
+            miss_rows = storage.get_product_metrics(start_date, end_date, "missing", limit=5) or []
+            hot_top = [{"name": r["key"], "count": int(r["count"])} for r in hot_rows]
+            missing_top = [{"query": r["key"], "count": int(r["count"])} for r in miss_rows]
+        except Exception:
+            hot_top, missing_top = [], []
+
+    if (not hot_top and not missing_top) and storage is not None and hasattr(storage, "list_model_traces"):
+        hot_queries: Counter[str] = Counter()
+        missing_queries: Counter[str] = Counter()
         try:
             for tr in storage.list_model_traces(limit=300) or []:
                 created = str(tr.get("created_at") or "")
-                if day and not created.startswith(day):
+                cday = created[:10]
+                if not (start_date <= cday <= end_date):
                     continue
                 if str(tr.get("tool_name") or "") != "lookup_catalog":
                     continue
@@ -467,11 +532,23 @@ def build_daily_review(storage: Any, date_prefix: str = "") -> dict[str, Any]:
                     hot_queries[label] += 1
         except Exception:
             pass
+        hot_top = [{"name": k, "count": v} for k, v in hot_queries.most_common(5)]
+        missing_top = [{"query": k, "count": v} for k, v in missing_queries.most_common(5)]
 
-    hot_top = [{"name": k, "count": v} for k, v in hot_queries.most_common(3)]
-    missing_top = [{"query": k, "count": v} for k, v in missing_queries.most_common(3)]
+    conversion_rate = round((leads_count / sessions_count) * 100.0, 1) if sessions_count > 0 else 0.0
+    date_range_label = end_date if start_date == end_date else f"{start_date} ~ {end_date}"
 
-    speech_parts = [f"今日共接待 {sessions_today} 位访客，留资 {leads_today} 条"]
+    plan_hints: list[str] = []
+    if pending_leads:
+        plan_hints.append(f"优先回访 {len(pending_leads)} 条尚未通知的潜客线索")
+    if hot_top:
+        plan_hints.append(f"重点备货与陈列高兴趣品「{hot_top[0]['name']}」（累计问询 {hot_top[0]['count']} 次）")
+    if missing_top:
+        plan_hints.append(f"评估补充选品缺口「{missing_top[0]['query']}」（未命中 {missing_top[0]['count']} 次）")
+    if not plan_hints:
+        plan_hints.append("当前周期暂无待跟进缺口，可继续保持正常陈列与接待")
+
+    speech_parts = [f"今日共接待 {sessions_count} 位访客，留资 {leads_count} 条"]
     if pending_leads:
         speech_parts.append(f"其中 {len(pending_leads)} 条尚未通知跟进")
     if hot_top:
@@ -481,31 +558,47 @@ def build_daily_review(storage: Any, date_prefix: str = "") -> dict[str, Any]:
     speech = "，".join(speech_parts) + "。"
 
     lines = [
-        f"【DeskGreeter 晚间留资盘点｜{day}】",
-        f"- 今日接待：{sessions_today} 人次",
-        f"- 今日留资：{leads_today} 条（已通知 {notified_today} 条，待跟进 {len(pending_leads)} 条）",
+        f"【DeskGreeter 经营复盘（{period_label}）｜{date_range_label}】",
+        f"- 接待统计：{sessions_count} 人次（平均接待 {avg_duration_sec}s）",
+        f"- 留资统计：{leads_count} 条（已通知 {notified_count} 条，待跟进 {len(pending_leads)} 条，留资转化率 {conversion_rate}%）",
     ]
     if pending_leads:
-        lines.append("- 待跟进留资：")
+        lines.append("- 待跟进留资（已脱敏）：")
         for item in pending_leads[:5]:
             lines.append(f"  * {item['created_at']} {item['visitor']} {item['contact']}｜{item['intent']}")
     if hot_top:
-        lines.append("- 热问商品 Top 3：" + "、".join(f"{x['name']}({x['count']}次)" for x in hot_top))
+        lines.append("- 兴趣产品热度 Top 5：" + "、".join(f"{x['name']}({x['count']}次)" for x in hot_top))
     if missing_top:
-        lines.append("- 未命中缺货词 Top 3：" + "、".join(f"{x['query']}({x['count']}次)" for x in missing_top))
+        lines.append("- 未入库选品缺口 Top 5：" + "、".join(f"{x['query']}({x['count']}次)" for x in missing_top))
+    lines.append("- 销售与备货建议：" + "；".join(plan_hints) + "。")
 
     return {
-        "date": day,
-        "sessions_today": sessions_today,
-        "leads_today": leads_today,
-        "notified_today": notified_today,
+        "period": norm_period,
+        "period_label": period_label,
+        "date": end_date,
+        "start_date": start_date,
+        "end_date": end_date,
+        "sessions_today": sessions_count,
+        "sessions_count": sessions_count,
+        "avg_duration_sec": avg_duration_sec,
+        "leads_today": leads_count,
+        "leads_count": leads_count,
+        "notified_today": notified_count,
+        "notified_count": notified_count,
         "pending_leads_count": len(pending_leads),
-        "pending_leads": pending_leads[:10],
+        "conversion_rate": conversion_rate,
+        "pending_leads": pending_leads[:20],
         "hot_queries": hot_top,
         "missing_queries": missing_top,
+        "plan_hints": plan_hints,
         "speech": speech,
         "report_text": "\n".join(lines),
     }
+
+
+def build_daily_review(storage: Any, date_prefix: str = "") -> dict[str, Any]:
+    """兼容入口：汇总当日晚间留资盘点。"""
+    return build_period_review(storage, period="day", anchor_date=date_prefix)
 
 
 def _build_close_summary(storage: Any) -> str:
@@ -538,6 +631,7 @@ def run_shop_scene(
     http_post: HttpPostFn | None = None,
     *,
     source: str = "admin",
+    passphrase: str = "",
     cooldown_seconds: float = DEFAULT_SCENE_COOLDOWN_SECONDS,
 ) -> dict[str, Any]:
     """执行受控门店场景（open_shop / close_shop）并同步店铺营业状态。"""
@@ -563,6 +657,27 @@ def run_shop_scene(
             "shop_status": "",
             "say": f"为防止误操作，当前未开启语音直控。请在管理台「店铺设置」确认授权后再执行{label}。",
         }
+
+    # 若店长配置了专属触发口令，语音执行前必须核验口令（恒定时间比对，绝不回显）
+    expected_phrase = _normalize_passphrase(str(cfg.get("voice_passphrase") or ""))
+    if source == "voice" and expected_phrase:
+        given_phrase = _normalize_passphrase(passphrase)
+        if not given_phrase:
+            return {
+                "ok": False,
+                "action": norm,
+                "scene_status": "passphrase_required",
+                "shop_status": "",
+                "say": f"请先说出您的店长专属口令，我再为您执行{label}。",
+            }
+        if not hmac.compare_digest(given_phrase.encode("utf-8"), expected_phrase.encode("utf-8")):
+            return {
+                "ok": False,
+                "action": norm,
+                "scene_status": "passphrase_invalid",
+                "shop_status": "",
+                "say": f"口令未通过核验，已拒绝执行{label}。",
+            }
 
     now_mono = time.monotonic()
     with _scene_cooldown_lock:

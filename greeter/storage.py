@@ -278,6 +278,14 @@ class GreeterStorage:
                     detail_json TEXT NOT NULL DEFAULT '{}'
                 );
 
+                CREATE TABLE IF NOT EXISTS daily_product_metrics (
+                    metric_date TEXT NOT NULL,
+                    metric_type TEXT NOT NULL,
+                    item_key TEXT NOT NULL,
+                    hit_count INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (metric_date, metric_type, item_key)
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_catalog_enabled
                     ON catalog_items(enabled);
                 CREATE INDEX IF NOT EXISTS idx_sessions_started
@@ -286,6 +294,8 @@ class GreeterStorage:
                     ON leads(created_at);
                 CREATE INDEX IF NOT EXISTS idx_model_traces_created
                     ON model_traces(created_at);
+                CREATE INDEX IF NOT EXISTS idx_product_metrics_date
+                    ON daily_product_metrics(metric_date, metric_type);
                 """
             )
             # 平滑迁移旧库：若 catalog_items 缺少 image_path 列则自动补齐
@@ -838,6 +848,105 @@ class GreeterStorage:
                 (prefix,),
             ).fetchall()
             return [_row_to_lead_dict(r) for r in rows]
+
+    def list_leads_between(self, start_date: str, end_date: str) -> list[dict[str, Any]]:
+        """按日期闭区间 [start_date, end_date]（YYYY-MM-DD）全量返回留资记录。"""
+        s = str(start_date or "").strip()
+        e = str(end_date or "").strip()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM leads
+                WHERE substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?
+                ORDER BY id DESC
+                """,
+                (s, e),
+            ).fetchall()
+            return [_row_to_lead_dict(r) for r in rows]
+
+    def get_period_stats(self, start_date: str, end_date: str) -> dict[str, Any]:
+        """按日期闭区间汇总接待人次、平均时长与留资数（支撑日/周/月报表）。"""
+        s = str(start_date or "").strip()
+        e = str(end_date or "").strip()
+        with self._lock:
+            s_row = self._conn.execute(
+                """
+                SELECT COUNT(*) AS cnt, COALESCE(AVG(duration_sec), 0.0) AS avg_dur
+                FROM visitor_sessions
+                WHERE substr(started_at, 1, 10) >= ? AND substr(started_at, 1, 10) <= ?
+                """,
+                (s, e),
+            ).fetchone()
+            l_row = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS cnt,
+                    COALESCE(SUM(CASE WHEN notified = 1 THEN 1 ELSE 0 END), 0) AS notified_cnt
+                FROM leads
+                WHERE substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?
+                """,
+                (s, e),
+            ).fetchone()
+            return {
+                "start_date": s,
+                "end_date": e,
+                "sessions_count": int(s_row["cnt"]),
+                "avg_duration_sec": round(float(s_row["avg_dur"]), 1),
+                "leads_count": int(l_row["cnt"]),
+                "leads_notified": int(l_row["notified_cnt"]),
+            }
+
+    def record_product_metric(
+        self,
+        metric_type: str,
+        item_key: str,
+        date_str: str | None = None,
+        increment: int = 1,
+    ) -> None:
+        """持久化累加当日兴趣商品（hot）或未命中缺口词（missing），不受 300 条 trace 滚动清理影响。"""
+        mtype = str(metric_type or "").strip().lower()
+        key = sanitize_trace_text(item_key, 60)
+        if mtype not in ("hot", "missing") or not key:
+            return
+        day = str(date_str or _today_str()).strip()[:10]
+        inc = max(1, int(increment))
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO daily_product_metrics (metric_date, metric_type, item_key, hit_count)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(metric_date, metric_type, item_key)
+                DO UPDATE SET hit_count = hit_count + excluded.hit_count
+                """,
+                (day, mtype, key, inc),
+            )
+            self._conn.commit()
+
+    def get_product_metrics(
+        self,
+        start_date: str,
+        end_date: str,
+        metric_type: str,
+        limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """按日期闭区间聚合兴趣商品或未命中缺口词 Top N。"""
+        s = str(start_date or "").strip()
+        e = str(end_date or "").strip()
+        mtype = str(metric_type or "").strip().lower()
+        safe_limit = max(1, min(int(limit), 50))
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT item_key, SUM(hit_count) AS total_hits
+                FROM daily_product_metrics
+                WHERE metric_date >= ? AND metric_date <= ? AND metric_type = ?
+                GROUP BY item_key
+                ORDER BY total_hits DESC, item_key ASC
+                LIMIT ?
+                """,
+                (s, e, mtype, safe_limit),
+            ).fetchall()
+            return [{"key": str(r["item_key"]), "count": int(r["total_hits"])} for r in rows]
 
     def delete_lead(self, lead_id: int) -> bool:
         """删除指定 ID 的留资记录。"""
