@@ -928,6 +928,18 @@ class DeskGreeterApp:
                                         else str(res.get("say") or f"{label}执行失败")[:40]
                                     )
                                     self._shop_notice_until = time.monotonic() + 5.0
+                                    if res.get("ok"):
+                                        spoken = (
+                                            "早上好，新的一天，加油"
+                                            if target_action == "open_shop"
+                                            else "已执行闭店场景，今天辛苦了"
+                                        )
+                                        threading.Thread(
+                                            target=self._play_welcome_greeting,
+                                            args=(dict(settings), spoken),
+                                            name="shop-mode-tts",
+                                            daemon=True,
+                                        ).start()
                                 finally:
                                     self._shop_exec_busy = False
                                 settings = _read_settings(self.storage)
