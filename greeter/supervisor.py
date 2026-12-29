@@ -576,6 +576,9 @@ class O5Supervisor:
             summary = self._pending_summary
             error_msg = self._error_message
             needs_recover = self._needs_error_recover
+            if end_reason == "process_exited" and exit_code not in (None, 0):
+                needs_recover = True
+                error_msg = f"O5 子进程异常退出，退出码 {exit_code}"
             started_wall = self._session_start_wall
             self._proc = None
             self._active = False

@@ -188,6 +188,7 @@ class GreeterStorage:
         self._is_memory = str(db_path) == ":memory:"
         self.db_path = ":memory:" if self._is_memory else str(Path(db_path))
         self._lock = threading.RLock()
+        self.catalog_revision = 0
 
         if not self._is_memory:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -419,6 +420,7 @@ class GreeterStorage:
                 ),
             )
             self._conn.commit()
+            self.catalog_revision += 1
             row = self._conn.execute(
                 "SELECT * FROM catalog_items WHERE id = ?",
                 (cur.lastrowid,),
@@ -462,6 +464,7 @@ class GreeterStorage:
                 tuple(values),
             )
             self._conn.commit()
+            self.catalog_revision += 1
             if cur.rowcount == 0:
                 return None
             row = self._conn.execute(
@@ -478,6 +481,7 @@ class GreeterStorage:
                 (int(item_id),),
             )
             self._conn.commit()
+            self.catalog_revision += 1
             return cur.rowcount > 0
 
     def list_catalog_items(
@@ -529,6 +533,7 @@ class GreeterStorage:
                     ),
                 )
             self._conn.commit()
+            self.catalog_revision += 1
             rows = self._conn.execute(
                 "SELECT * FROM catalog_items ORDER BY id ASC"
             ).fetchall()

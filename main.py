@@ -414,6 +414,7 @@ class DeskGreeterApp:
             storage=self.storage,
         )
         if res.get("synced"):
+            self.web_context.pending_sync = False
             self._log(f"已补刷 pending_sync 配置到 {self.o5_config_path}")
 
     def _handle_web_end_session(self, summary: str) -> None:
@@ -749,7 +750,6 @@ class DeskGreeterApp:
             except Exception as exc:
                 self._log(f"警告: 启动同步 o5_config.json 失败: {exc}")
 
-            self._open_hardware()
             threading.Thread(
                 target=self._ensure_welcome_wav,
                 args=(dict(settings),),
@@ -761,6 +761,20 @@ class DeskGreeterApp:
             was_pressed = False
             cam_fail_count = 0
             max_cam_failures = 5
+            retry_after = 0.0
+
+            def vision_failed(stage: str, exc: Exception, now: float) -> None:
+                nonlocal cam_fail_count, retry_after
+                cam_fail_count += 1
+                self.guard.detector.reset()
+                self._log(f"{stage}失败 ({cam_fail_count}/{max_cam_failures}): {exc}")
+                retry_after = now + 0.5
+                if cam_fail_count >= max_cam_failures:
+                    self._detector = None
+                    self.guard.enter_error_recover(reason=f"{stage}:{exc}", now=now)
+                    retry_after = max(retry_after, self.guard.error_until)
+                    cam_fail_count = 0
+
             self._log("进入板端守门待机主循环。")
 
             while not self._stop_event.is_set():
@@ -772,19 +786,12 @@ class DeskGreeterApp:
                     self._refresh_thresholds_from_settings(settings)
                     last_settings_refresh = now
 
-                if self._cam is None:
+                # 首次启动和重开共用恢复逻辑。等待重试时仍处理触摸与屏幕刷新。
+                if self._cam is None and now >= retry_after:
                     try:
                         self._open_hardware()
-                        # 仅在真正读到有效帧后才清零 cam_fail_count，避免重开成功但取帧失败时永远停在 1/5
                     except Exception as exc:
-                        cam_fail_count += 1
-                        self._log(f"打开摄像头失败 ({cam_fail_count}/{max_cam_failures}): {exc}")
-                        if cam_fail_count >= max_cam_failures:
-                            self.guard.enter_error_recover(reason=f"camera_open_failed:{exc}", now=now)
-                            self._ui.show(self._disp, self._build_view_state(settings))
-                            cam_fail_count = 0
-                        time.sleep(0.5)
-                        continue
+                        vision_failed("打开摄像头", exc, now)
 
                 # 读取触屏事件（加异常保护与按下边沿检测防长按连发）
                 if self._ts is not None:
@@ -817,40 +824,41 @@ class DeskGreeterApp:
                     and self._detector is not None
                     and self.guard.state == GuardState.STANDBY
                 ):
+                    stage = "读取摄像头帧"
                     try:
                         img = self._cam.read()
-                    except Exception as exc:
-                        cam_fail_count += 1
-                        self._log(f"读取摄像头帧失败 ({cam_fail_count}/{max_cam_failures}): {exc}")
-                        self._release_camera_for_o5()
-                        if cam_fail_count >= max_cam_failures:
-                            self.guard.enter_error_recover(reason=f"camera_read_failed:{exc}", now=now)
-                            self._ui.show(self._disp, self._build_view_state(settings))
-                            cam_fail_count = 0
-                        time.sleep(0.5)
-                        continue
-                    if img is not None:
-                        cam_fail_count = 0
+                        if img is None:
+                            # 等待驱动首帧时允许短暂空帧，避免重开后永远等不到第二帧。
+                            if cam_fail_count + 1 < max_cam_failures:
+                                cam_fail_count += 1
+                                self.guard.detector.reset()
+                                time.sleep(0.1)
+                                continue
+                            raise OSError("摄像头返回空帧")
+                        stage = "检测人形"
                         objs = self._detector.detect(img, conf_th=0.5, iou_th=0.45)
-                        ratios = []
-                        for obj in objs:
-                            if getattr(obj, "class_id", -1) == 0:
-                                ratios.append(compute_box_ratio(obj.w, obj.h, img.width(), img.height()))
-                        trigger = self.guard.process_detection(ratios, now)
-                        if trigger is not None:
-                            self._log(f"检测到近距访客停留，触发 O5: {trigger}")
-                            max_ratio = round(max(ratios), 3) if ratios else 0.0
-                            self.web_context.record_trace(
-                                stage="standby_guard",
-                                model_name="YOLO11n",
-                                deployment="松果 CAM 端侧 NPU（仅待机守门）",
-                                tool_name="person_trigger",
-                                input_summary=f"trigger={trigger}, max_box_ratio={max_ratio}",
-                                decision_summary="近距停留达标，移交摄像头与声卡启动 MiniCPM-o-5.0（不参与业务决策）",
-                                guardrail_flag="aux_standby_guard",
-                            )
-                            self._run_o5_session(trigger, settings)
-                            continue
+                        ratios = [compute_box_ratio(obj.w, obj.h, img.width(), img.height())
+                                  for obj in objs if getattr(obj, "class_id", -1) == 0]
+                    except Exception as exc:
+                        self._release_camera_for_o5()
+                        vision_failed(stage, exc, now)
+                        continue
+                    cam_fail_count = 0
+                    trigger = self.guard.process_detection(ratios, now)
+                    if trigger is not None:
+                        self._log(f"检测到近距访客停留，触发 O5: {trigger}")
+                        max_ratio = round(max(ratios), 3) if ratios else 0.0
+                        self.web_context.record_trace(
+                            stage="standby_guard",
+                            model_name="YOLO11n",
+                            deployment="松果 CAM 端侧 NPU（仅待机守门）",
+                            tool_name="person_trigger",
+                            input_summary=f"trigger={trigger}, max_box_ratio={max_ratio}",
+                            decision_summary="近距停留达标，移交摄像头与声卡启动 MiniCPM-o-5.0（不参与业务决策）",
+                            guardrail_flag="aux_standby_guard",
+                        )
+                        self._run_o5_session(trigger, settings)
+                        continue
                 elif not self._auto_wake_enabled:
                     self.guard.detector.reset()
 

@@ -60,6 +60,15 @@ class QuoteTests(unittest.TestCase):
         self.assertTrue(self.lookup("窗帘电机 C3").verified)
         self.assertFalse(self.lookup("C3 传动箱").verified)
 
+    def test_new_conflicting_row_invalidates_card_without_price_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = web_server.WebAppContext(self.store, data_dir=Path(tmp))
+            ctx.set_last_matched_item(self.add("网关 M200", price="499元/个"))
+            self.assertIsNotNone(ctx.get_last_matched_item())
+            self.add("网关 M200", price="599元/个")
+            self.assertIsNone(ctx.get_last_matched_item())
+            self.assertFalse(self.lookup("网关 M200").verified)
+
     def test_no_substring_with_missing_or_later_sku(self):
         for wrong, q in [("H1M", "H1"), ("M200", "M2"), ("FP2", "P2"), ("D200i", "D200"),
                          ("H100", "H1"), ("H1 Pro", "H1"), ("H1-M", "H1"), ("X1+", "X1"),

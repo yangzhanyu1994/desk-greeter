@@ -2970,6 +2970,7 @@ class WebAppContext:
         self._last_matched_item: Optional[Dict[str, Any]] = None
         self._last_matched_ts: float = 0.0
         self._last_matched_session_id: Optional[int] = None
+        self._matched_revision = None
         self._lookup_seq: int = 0
 
     def attach_image_url(self, item: Dict[str, Any]) -> Dict[str, Any]:
@@ -3027,6 +3028,7 @@ class WebAppContext:
                 "image_url": str(enriched.get("image_url") or ""),
                 "matched_at": now_epoch,
             }
+            self._matched_revision = getattr(self.storage, "catalog_revision", None)
             self._last_matched_ts = now_epoch
             self._last_matched_session_id = cur_sid
             return True
@@ -3036,7 +3038,9 @@ class WebAppContext:
         with self._lock:
             if self._last_matched_item is None:
                 return None
-            if self._last_matched_session_id != self.get_session_id_fn():
+            # 新插入同型号冲突项也可能使旧价格失效。目录变更后要求重新核价。
+            if (self._last_matched_session_id != self.get_session_id_fn()
+                    or self._matched_revision != getattr(self.storage, "catalog_revision", None)):
                 self._last_matched_item = None
                 return None
             if max_age_sec >= 0 and (time.time() - self._last_matched_ts) > max_age_sec:
