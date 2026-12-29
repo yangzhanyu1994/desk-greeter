@@ -992,6 +992,15 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         </label>
         <div class="hint" id="aqaraStatusHint">状态：加载中...</div>
       </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="aqaraHomeName">多家庭切换（可选，仅多家庭账号手动指定门店家庭名）</label>
+          <input id="aqaraHomeName" type="text" placeholder="输入门店所属 Aqara 家庭名称">
+        </div>
+        <div class="field" style="display:flex;align-items:flex-end;">
+          <button type="button" class="btn" id="btnSwitchAqaraHome">切换门店家庭</button>
+        </div>
+      </div>
       <div class="actions" style="flex-wrap:wrap;gap:8px;">
         <button type="button" class="btn btn-primary" id="btnSaveAqara">保存场景配置</button>
         <button type="button" class="btn" id="btnFetchAqaraScenes">拉取场景列表</button>
@@ -2368,6 +2377,17 @@ ADMIN_HTML = r"""<!DOCTYPE html>
             if ($('aqaraClearPassphrase')) $('aqaraClearPassphrase').checked = false;
             showToast('Aqara 场景配置已保存', 'ok');
             loadAqaraStatus();
+          })
+          .catch(function(e) { showToast(e.message, 'err'); });
+      });
+    }
+    if ($('btnSwitchAqaraHome')) {
+      $('btnSwitchAqaraHome').addEventListener('click', function() {
+        var home = $('aqaraHomeName') ? $('aqaraHomeName').value.trim() : '';
+        if (!home) { showToast('请先输入要切换的门店家庭名称', 'err'); return; }
+        apiJson('/api/aqara/switch_home', { method: 'POST', body: JSON.stringify({ home: home }) })
+          .then(function() {
+            showToast('已切换门店家庭，请点击「拉取场景列表」', 'ok');
           })
           .catch(function(e) { showToast(e.message, 'err'); });
       });
@@ -4655,6 +4675,28 @@ def _make_handler_class(ctx: WebAppContext):
                     )
                     return
 
+                if path == "/api/aqara/switch_home":
+                    body = self._read_json()
+                    home = str(body.get("home") or "").strip()
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    cfg = aqara_mcp.load_aqara_config(cfg_path)
+                    if not cfg.get("mcp_url") or not cfg.get("token"):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": "请先保存 Aqara MCP 地址与 Token"},
+                        )
+                        return
+                    try:
+                        client = aqara_mcp.AqaraMcpClient(
+                            mcp_url=str(cfg["mcp_url"]),
+                            token=str(cfg["token"]),
+                        )
+                        res = client.switch_home(home)
+                        self._send_json(HTTPStatus.OK, {"ok": True, "home": res["home"]})
+                    except (ValueError, OSError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)[:180]})
+                    return
+
                 if path == "/api/aqara/scenes":
                     cfg_path = ctx.data_dir / "aqara_mcp.json"
                     cfg = aqara_mcp.load_aqara_config(cfg_path)
@@ -4664,24 +4706,27 @@ def _make_handler_class(ctx: WebAppContext):
                             {"ok": False, "error": "请先保存 Aqara MCP 地址与 Token"},
                         )
                         return
-                    client = aqara_mcp.AqaraMcpClient(
-                        mcp_url=str(cfg["mcp_url"]),
-                        token=str(cfg["token"]),
-                    )
-                    scenes, tool_name, id_param = client.list_scenes()
-                    aqara_mcp.save_aqara_config(
-                        {"scene_tool_name": tool_name, "scene_id_param": id_param},
-                        config_path=cfg_path,
-                    )
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {
-                            "ok": True,
-                            "scenes": scenes,
-                            "scene_tool_name": tool_name,
-                            "scene_id_param": id_param,
-                        },
-                    )
+                    try:
+                        client = aqara_mcp.AqaraMcpClient(
+                            mcp_url=str(cfg["mcp_url"]),
+                            token=str(cfg["token"]),
+                        )
+                        scenes, tool_name, id_param = client.list_scenes()
+                        aqara_mcp.save_aqara_config(
+                            {"scene_tool_name": tool_name, "scene_id_param": id_param},
+                            config_path=cfg_path,
+                        )
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": True,
+                                "scenes": scenes,
+                                "scene_tool_name": tool_name,
+                                "scene_id_param": id_param,
+                            },
+                        )
+                    except (ValueError, OSError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)[:180]})
                     return
 
                 if path == "/api/aqara/test":

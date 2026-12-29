@@ -48,23 +48,35 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _default_http_post(
+def _default_http_post_with_headers(
     url: str,
     body: bytes,
     headers: dict[str, str],
     timeout_seconds: float,
-) -> tuple[int, str]:
-    """使用标准库 urllib 发送 MCP JSON-RPC POST 请求，禁止自动重定向泄露令牌。"""
+) -> tuple[int, str, dict[str, str]]:
+    """使用标准库 urllib 发送 MCP JSON-RPC POST 请求，返回 (status, raw, resp_headers)，禁止自动重定向。"""
     opener = urllib.request.build_opener(_NoRedirectHandler())
     req = urllib.request.Request(url=url, data=body, headers=headers, method="POST")
     try:
         with opener.open(req, timeout=timeout_seconds) as resp:
             status = getattr(resp, "status", 200)
             raw = resp.read().decode("utf-8", errors="replace")
-            return int(status), raw
+            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+            return int(status), raw, resp_headers
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
-        return int(exc.code), raw
+        resp_headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+        return int(exc.code), raw, resp_headers
+
+
+def _default_http_post(
+    url: str,
+    body: bytes,
+    headers: dict[str, str],
+    timeout_seconds: float,
+) -> tuple[int, str]:
+    status, raw, _ = _default_http_post_with_headers(url, body, headers, timeout_seconds)
+    return status, raw
 
 
 HttpPostFn = Callable[[str, bytes, dict[str, str], float], tuple[int, str]]
@@ -225,10 +237,28 @@ def _decode_mcp_response(raw: str) -> dict[str, Any]:
     raise ValueError("MCP 未返回有效 result")
 
 
+def _check_business_error(obj: Any) -> None:
+    """递归检查 Aqara structuredContent 中的业务错误（如 ERROR.MultiHomesNeedChoice）。"""
+    if isinstance(obj, dict):
+        code = str(obj.get("code") or "")
+        msg = str(obj.get("message") or "")
+        if code == "ERROR.MultiHomesNeedChoice" or "ERROR.MultiHomesNeedChoice" in msg:
+            raise ValueError("Aqara 账号存在多个家庭，请先在管理台填写门店家庭名并点击「切换门店家庭」，再拉取场景列表")
+        if code.startswith("ERROR."):
+            raise ValueError(f"Aqara 业务错误: {code} {msg[:80]}".strip())
+        for key in ("result", "outputs", "data"):
+            if key in obj:
+                _check_business_error(obj[key])
+        if "business error" in msg.lower():
+            raise ValueError(f"Aqara 业务错误: {msg[:100]}")
+
+
 def _extract_payload(result: dict[str, Any]) -> Any:
     """从 MCP result 中提取 structuredContent 或 content[].text 中的 JSON 负载。"""
     if result.get("structuredContent") is not None:
-        return result["structuredContent"]
+        sc = result["structuredContent"]
+        _check_business_error(sc)
+        return sc
     blocks = result.get("content") or []
     for block in blocks:
         if not isinstance(block, dict):
@@ -296,7 +326,7 @@ def parse_scenes(payload: Any) -> list[dict[str, str]]:
 
 
 class AqaraMcpClient:
-    """轻量零依赖 Aqara Streamable HTTP MCP 客户端（仅暴露场景发现与白名单执行）。"""
+    """轻量零依赖 Aqara Streamable HTTP MCP 客户端（仅暴露场景发现、受控切换家庭与白名单执行）。"""
 
     def __init__(
         self,
@@ -308,21 +338,60 @@ class AqaraMcpClient:
         self.mcp_url = _validate_mcp_url(mcp_url)
         self.token = str(token or "").strip()
         self.timeout_seconds = max(2.0, float(timeout_seconds))
+        self._custom_http_post = http_post
         self._http_post = http_post or _default_http_post
+        self._session_id: str = ""
+        self._req_id: int = 0
 
-    def _rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        if not self.mcp_url or not self.token:
-            raise ValueError("Aqara MCP 地址或 Token 未配置")
-        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": method}
-        if params is not None:
-            payload["params"] = params
+    def _post_json(self, payload: dict[str, Any]) -> tuple[int, str, dict[str, str]]:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
             "Authorization": f"Bearer {self.token}",
         }
-        status, raw = self._http_post(self.mcp_url, body, headers, self.timeout_seconds)
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        if self._custom_http_post is not None:
+            status, raw = self._custom_http_post(self.mcp_url, body, headers, self.timeout_seconds)
+            return status, raw, {}
+        return _default_http_post_with_headers(self.mcp_url, body, headers, self.timeout_seconds)
+
+    def _ensure_session(self) -> None:
+        """真实 Streamable HTTP 端点需先 initialize 取得 Mcp-Session-Id 并发送 notifications/initialized。"""
+        if self._custom_http_post is not None or self._session_id:
+            return
+        self._req_id += 1
+        status, raw, resp_headers = self._post_json(
+            {
+                "jsonrpc": "2.0",
+                "id": self._req_id,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "deskgreeter", "version": "1.0"},
+                },
+            }
+        )
+        if not (200 <= status < 300):
+            raise OSError(f"Aqara MCP 初始化失败 (HTTP {status})")
+        _decode_mcp_response(raw)
+        sid = str(resp_headers.get("mcp-session-id") or "").strip()
+        if sid:
+            self._session_id = sid
+            # 通知服务端初始化完成（允许 202 / 200 空体）
+            self._post_json({"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+    def _rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if not self.mcp_url or not self.token:
+            raise ValueError("Aqara MCP 地址或 Token 未配置")
+        self._ensure_session()
+        self._req_id += 1
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": self._req_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        status, raw, _ = self._post_json(payload)
         if not (200 <= status < 300):
             raise OSError(f"Aqara MCP HTTP {status}")
         return _decode_mcp_response(raw)
@@ -339,15 +408,24 @@ class AqaraMcpClient:
                 schema = tool.get("inputSchema") or {}
                 props = schema.get("properties") if isinstance(schema, dict) else {}
                 if isinstance(props, dict):
-                    for candidate in ("sceneId", "scene_id", "id", "scene", "sceneName", "name"):
+                    for candidate in ("scene_ids", "sceneId", "scene_id", "id", "scene", "sceneName", "name"):
                         if candidate in props:
                             return name, candidate
-                return name, "sceneId"
-        return "scene_run", "sceneId"
+                return name, "scene_ids"
+        return "scene_run", "scene_ids"
+
+    def switch_home(self, home_name: str) -> dict[str, Any]:
+        """仅在用户在管理台显式操作时切换 Aqara 账号当前家庭。"""
+        clean = str(home_name or "").strip()
+        if not clean:
+            raise ValueError("门店家庭名称不能为空")
+        result = self._rpc("tools/call", {"name": "switch_home", "arguments": {"home": clean}})
+        payload = _extract_payload(result)
+        return {"ok": True, "home": clean, "payload": payload}
 
     def list_scenes(self) -> tuple[list[dict[str, str]], str, str]:
         """只读拉取 Aqara 门店场景列表，并顺便探查 scene_run 入参名。"""
-        tool_name, id_param = "scene_run", "sceneId"
+        tool_name, id_param = "scene_run", "scene_ids"
         try:
             tool_name, id_param = self.discover_scene_run_schema()
         except Exception:
@@ -356,40 +434,48 @@ class AqaraMcpClient:
         payload = _extract_payload(result)
         return parse_scenes(payload), tool_name, id_param
 
-    def run_scene(self, scene_id: str, tool_name: str = "scene_run", id_param: str = "sceneId") -> dict[str, Any]:
+    def run_scene(self, scene_id: str, tool_name: str = "scene_run", id_param: str = "scene_ids") -> dict[str, Any]:
         """执行指定白名单场景，不自动重试写操作，避免重复开关灯。"""
         clean_id = str(scene_id or "").strip()
         if not clean_id:
             raise ValueError("场景 ID 不能为空")
         if tool_name not in ("scene_run", "run_scene"):
             raise ValueError("不允许调用非场景白名单工具")
+        arg_val: Any = [clean_id] if id_param == "scene_ids" else clean_id
         result = self._rpc(
             "tools/call",
-            {"name": tool_name, "arguments": {id_param: clean_id}},
+            {"name": tool_name, "arguments": {id_param: arg_val}},
         )
         payload = _extract_payload(result)
         if not payload:
             raise ValueError("Aqara 场景执行未返回明确回执")
         if isinstance(payload, dict):
-            if "raw_text" in payload:
-                raw_t = str(payload.get("raw_text") or "").strip().lower()
+            # 兼容 Aqara 官方 structuredContent.result 嵌套回执
+            inner = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+            if "raw_text" in inner:
+                raw_t = str(inner.get("raw_text") or "").strip().lower()
                 if any(bad in raw_t for bad in ("offline", "fail", "error", "离线", "失败", "拒绝", "超时", "未执行")):
                     raise ValueError(f"Aqara 场景执行返回异常文本: {raw_t[:80]}")
                 if not any(good in raw_t for good in ("success", "ok", "executed", "已执行", "成功")):
                     raise ValueError("Aqara 场景执行未确认成功")
-            code = payload.get("code")
+                return {"ok": True, "payload": payload}
+            code = inner.get("code")
             if code is not None and str(code) not in ("0", "200"):
                 raise ValueError(f"Aqara 场景执行返回错误码: {code}")
-            if payload.get("ok") is False or payload.get("success") is False:
+            if inner.get("ok") is False or inner.get("success") is False:
                 raise ValueError("Aqara 场景执行被服务端拒绝")
-            st = str(payload.get("status") or "").strip().lower()
+            st = str(inner.get("status") or "").strip().lower()
             if st and st not in ("ok", "success", "executed", "done"):
                 raise ValueError(f"Aqara 场景执行状态异常: {st}")
+            msg_l = str(inner.get("message") or "").strip().lower()
+            if any(bad in msg_l for bad in ("error", "fail", "offline", "失败", "离线", "拒绝")):
+                raise ValueError(f"Aqara 场景执行返回异常: {msg_l[:80]}")
             has_ok_signal = (
                 (code is not None and str(code) in ("0", "200"))
-                or payload.get("ok") is True
-                or payload.get("success") is True
+                or inner.get("ok") is True
+                or inner.get("success") is True
                 or st in ("ok", "success", "executed", "done")
+                or any(good in msg_l for good in ("success", "succeeded", "ok", "成功", "已执行"))
             )
             if not has_ok_signal:
                 raise ValueError("Aqara 场景执行缺少明确成功回执")
