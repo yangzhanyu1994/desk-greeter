@@ -258,3 +258,20 @@ class QuoteTests(unittest.TestCase):
             self.assertTrue(ctx.set_last_matched_item(t1, seq=new_seq, session_id=new_sid))
             self.assertFalse(ctx.set_last_matched_item(row, seq=old_seq, session_id=old_sid))
             self.assertEqual(ctx.get_last_matched_item()["name"], "门窗传感器 T1")
+
+            # 多品一次独立核价：M200 与 C200 均精准核验，网关 M2 仍严格拦截不串价
+            st.add_catalog_item("智能隐形窗帘电机C200", price="499元/个")
+            multi = post(
+                "tools/lookup_catalog",
+                query="网关 M200",
+                queries=["网关 M200", "C200 窗帘电机", "网关 M2"],
+            )
+            self.assertTrue(multi["ok"])
+            self.assertTrue(multi["quote_verified"])
+            self.assertEqual(len(multi["results"]), 3)
+            self.assertTrue(multi["results"][0]["quote_verified"])
+            self.assertTrue(multi["results"][1]["quote_verified"])
+            self.assertFalse(multi["results"][2]["quote_verified"])
+            self.assertEqual(multi["results"][2]["guardrail_flag"], "fallback_not_found")
+            self.assertIn("网关 M200", multi["quote_text"])
+            self.assertIn("智能隐形窗帘电机C200", multi["quote_text"])

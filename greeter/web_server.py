@@ -4215,6 +4215,99 @@ def _make_handler_class(ctx: WebAppContext):
                     t0 = time.monotonic()
                     body = self._read_json()
                     query = str(body.get("query") or "").strip()
+                    raw_queries = body.get("queries")
+                    batch_queries: List[str] = []
+                    seen_q: set[str] = set()
+                    for cand_q in ([query] + (raw_queries if isinstance(raw_queries, list) else [])):
+                        cq = str(cand_q or "").strip()
+                        if cq and cq not in seen_q:
+                            seen_q.add(cq)
+                            batch_queries.append(cq)
+                        if len(batch_queries) >= 3:
+                            break
+                    if len(batch_queries) > 1:
+                        lookup_seq, lookup_sid = ctx.begin_lookup()
+                        per_results: List[Dict[str, Any]] = []
+                        all_items: List[Dict[str, Any]] = []
+                        speeches: List[str] = []
+                        last_verified_item: Optional[Dict[str, Any]] = None
+                        verified_count = 0
+                        for sub_q in batch_queries:
+                            sub_quote = lookup_quote(ctx.storage, sub_q)
+                            sub_items = [ctx.attach_image_url(it) for it in sub_quote.items]
+                            if sub_quote.item is not None:
+                                verified_count += 1
+                                last_verified_item = sub_quote.item
+                                if hasattr(ctx.storage, "record_product_metric"):
+                                    try:
+                                        ctx.storage.record_product_metric("hot", str(sub_quote.item.get("name") or sub_q))
+                                    except Exception:
+                                        pass
+                            elif sub_quote.flag == "fallback_not_found" and hasattr(ctx.storage, "record_product_metric"):
+                                try:
+                                    ctx.storage.record_product_metric("missing", sub_q)
+                                except Exception:
+                                    pass
+                            per_results.append({
+                                "query": sub_q,
+                                "count": len(sub_items),
+                                "items": sub_items,
+                                "quote_verified": sub_quote.verified,
+                                "guardrail_flag": sub_quote.flag,
+                                "quote_text": sub_quote.speech,
+                                "note": sub_quote.note,
+                            })
+                            all_items.extend(sub_items)
+                            speeches.append(
+                                sub_quote.speech if sub_quote.verified else f"关于「{sub_q}」：{sub_quote.speech}"
+                            )
+                        updated = ctx.set_last_matched_item(last_verified_item, seq=lookup_seq, session_id=lookup_sid)
+                        stale = not updated or not ctx.lookup_current(lookup_seq, lookup_sid)
+                        if not stale and last_verified_item is not None and callable(ctx.on_catalog_matched):
+                            try:
+                                ctx.on_catalog_matched(last_verified_item)
+                            except Exception:
+                                pass
+                        elapsed_ms = (time.monotonic() - t0) * 1000.0
+                        if stale:
+                            stale_q = quotes.blocked("stale_lookup")
+                            self._send_json(HTTPStatus.OK, {
+                                "ok": True, "query": "", "count": 0, "items": [], "results": [],
+                                "quote_verified": False, "guardrail_flag": stale_q.flag,
+                                "quote_text": stale_q.speech, "note": stale_q.note,
+                            })
+                            return
+                        combined_speech = " ".join(speeches)
+                        batch_flag = "exact_model_match" if verified_count == len(batch_queries) else (
+                            "partial_match" if verified_count > 0 else "fallback_not_found"
+                        )
+                        ctx.record_trace(
+                            stage="o5_tool_call",
+                            model_name="MiniCPM-o-5.0",
+                            deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                            tool_name="lookup_catalog",
+                            input_summary="queries=" + " / ".join(batch_queries),
+                            decision_summary=f"多品独立核价 {verified_count}/{len(batch_queries)} 命中：{combined_speech[:160]}",
+                            guardrail_flag=batch_flag,
+                            latency_ms=elapsed_ms,
+                            candidates_count=len(all_items),
+                            detail={"queries": batch_queries, "verified_count": verified_count,
+                                    "item_ids": [r["id"] for r in all_items]},
+                        )
+                        self._send_json(HTTPStatus.OK, {
+                            "ok": True,
+                            "query": query,
+                            "queries": batch_queries,
+                            "count": len(all_items),
+                            "items": all_items,
+                            "results": per_results,
+                            "quote_verified": verified_count > 0,
+                            "guardrail_flag": batch_flag,
+                            "quote_text": combined_speech,
+                            "note": combined_speech + " 请只按已核验的 quote_text 原文逐项报价，未核验项严禁猜测价格。",
+                        })
+                        return
+
                     lookup_seq, lookup_sid = ctx.begin_lookup()
                     quote = lookup_quote(ctx.storage, query)
                     updated = ctx.set_last_matched_item(quote.item, seq=lookup_seq, session_id=lookup_sid)

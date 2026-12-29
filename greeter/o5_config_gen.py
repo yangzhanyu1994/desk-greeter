@@ -185,7 +185,7 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
         ),
         (
             "【接待与结束流程】\n"
-            "- 点名商品想购买或预约时，必须先逐个调用 lookup_catalog 核价并让屏幕上卡（顾客一句话提到多款商品如 C200 和 M200 时，必须全部查完再一起报价，切勿漏掉第二款），简短报出核验价、库存和核心功能并问“您确认是这几款吗？”；顾客确认后立刻礼貌询问真实称呼和联系方式（“麻烦留一下您的称呼和手机号，我一边为您登记，一边联系店长”）；\n"
+            "- 点名商品想购买或预约时，必须先调 lookup_catalog 核价并让屏幕上卡（顾客一句话提到 2-3 款商品如 C200 和 M200 时，把第一款填进 query、把全部款项填进 queries 数组一次查完，然后把每一款的核验价格一起报全，切勿漏掉其中任何一款），简短报出核验价、库存和核心功能并问“您确认是这几款吗？”；顾客确认后立刻礼貌询问真实称呼和联系方式（“麻烦留一下您的称呼和手机号，我一边为您登记，一边联系店长”）；\n"
             "- 严禁在顾客亲口完整说出前，自行编造“张先生 / 李先生 / 13812345678 / 13800138000”等任何占位姓名或假号码调用 save_lead！未拿到顾客真实联系方式前，绝不调用 save_lead，也切勿提前说“请稍候”导致空等，更不要抢先调用 notify_owner 或重复呼叫；\n"
             "- 仅在遇到紧急求助、现场异常或访客明确要求“马上叫老板接电话”时，才单独调用 notify_owner；\n"
             "- 调用 save_lead 或 notify_owner 前先对顾客说“我帮您联系店长，请稍候”。等待时仍可接受明确道别，"
@@ -216,7 +216,7 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
     return [
         {
             "name": "lookup_catalog",
-            "description": "查询并独立核价。只有 quote_verified 为真时才可按 quote_text 原文报价，其他情况按提示澄清。",
+            "description": "查询并独立核价（支持一次查 1-3 款）。只有 quote_verified 为真时才可按 quote_text 原文报价，其他情况按提示澄清。若顾客一句话提到多款商品，把第一款填入 query，同时把全部款项填入 queries 数组。",
             "url": f"{prefix}/lookup_catalog",
             "foreground": True,
             "background": False,
@@ -226,8 +226,14 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "完整品名、型号（含全部后缀）和规格，无型号时用 2-3 个具体外观词（如：磁吸 支架、妙控旋钮 V1、窗帘电机）。顾客换新物品时严禁重复上一轮旧商品名。",
-                    }
+                        "description": "单个商品的完整品名、型号（含全部后缀）和规格，无型号时用 2-3 个具体外观词（如：磁吸 支架、妙控旋钮 V1、窗帘电机）。顾客换新物品时严禁重复上一轮旧商品名。",
+                    },
+                    "queries": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "maxItems": 3,
+                        "description": "可选：当顾客一句话同时问 2-3 款不同商品（如 [\"网关 M200\", \"C200 窗帘电机\"]）时，填入每款的独立名称/型号，服务端逐项独立核价。",
+                    },
                 },
                 "required": ["query"],
                 "additionalProperties": False,
