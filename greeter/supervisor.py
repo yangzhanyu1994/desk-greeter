@@ -279,6 +279,17 @@ class O5Supervisor:
             if self._active and self._pending_end_at is None:
                 self._last_activity_mono = self._clock()
 
+    def resume_on_customer_activity(self) -> None:
+        """只有新顾客请求能撤销延时送客，心跳、播报日志及电话轮询均不能。"""
+        with self._lock:
+            if self._stop_requested or not self._active:
+                return
+            if self._pending_end_reason == "end_session_tool":
+                self._pending_end_at = None
+                self._pending_end_reason = ""
+                self._pending_summary = ""
+            self._last_activity_mono = self._clock()
+
     def request_end_session(
         self,
         summary: str = "",
@@ -480,8 +491,6 @@ class O5Supervisor:
                 return "process_missing"
             if self._stop_requested:
                 return self._pending_end_reason or "user_exit"
-            pending_end_at = self._pending_end_at
-            pending_reason = self._pending_end_reason or "end_session_tool"
             start_mono = self._session_start_mono
 
         # 检查子进程是否已自行退出
@@ -503,8 +512,9 @@ class O5Supervisor:
             return "auth_error"
 
         # 检查延时结束会话请求（如 end_session 工具触发的 3s 送客延迟）
-        if pending_end_at is not None and ts >= pending_end_at:
-            return pending_reason
+        with self._lock:
+            if self._pending_end_at is not None and ts >= self._pending_end_at:
+                return self._pending_end_reason or "end_session_tool"
 
         # 检查单次会话硬上限
         if self.config.max_duration > 0 and (ts - start_mono) >= self.config.max_duration:

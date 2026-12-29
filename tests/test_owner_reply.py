@@ -8,7 +8,7 @@ import unittest
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from greeter import notifier, o5_config_gen, owner_reply, storage, supervisor, web_server
 
@@ -143,8 +143,32 @@ class RelayTests(unittest.TestCase):
         sup.note_activity()
         self.assertEqual(sup.evaluate_once(), "touch_exit")
 
+    def test_resume_during_goodbye_but_not_after_explicit_stop(self):
+        sup = supervisor.O5Supervisor(supervisor.O5SupervisorConfig(), clock=self.clock)
+        sup._session_start_mono = self.clock()
+        sup._active = True
+        sup._proc = Mock()
+        sup._proc.poll.return_value = None
+        sup.request_end_session("顾客离开", delay=3)
+        self.clock.sleep(2)
+        sup.resume_on_customer_activity()
+        self.clock.sleep(2)
+        self.assertIsNone(sup.evaluate_once())
+        self.assertEqual(sup._pending_summary, "")
+        sup.request_stop("touch_exit")
+        sup.resume_on_customer_activity()
+        self.assertEqual(sup.evaluate_once(), "touch_exit")
+
+    def test_single_asr_line_duplicate_and_conflicting_replies(self):
+        directive = "告诉客户下午三点可以上门"
+        status, body = owner_reply.extract_reply([dict(USER, text=directive * 2)], live=True)
+        self.assertEqual((status, body), ("received", REPLY))
+        changed = directive + "告诉客户下午四点可以上门"
+        self.assertEqual(owner_reply.extract_reply([dict(USER, text=changed)], live=True), ("withheld", ""))
+
     def test_config_contract(self):
         tools = {tool["name"]:tool for tool in o5_config_gen.build_http_tools()}
+        self.assertIn("farewell", tools["end_session"]["parameters"]["required"])
         self.assertGreater(tools["save_lead"]["timeoutSeconds"], owner_reply.WAIT_SECONDS)
         self.assertGreater(tools["notify_owner"]["timeoutSeconds"], owner_reply.WAIT_SECONDS)
         prompt = o5_config_gen.render_task_prompt()
@@ -269,6 +293,51 @@ class CallHTTPTests(unittest.TestCase):
         self.assertFalse(self.post()["notified"])
         self.assertFalse(self.post()["notified"])
         self.assertEqual([name for name, args in self.calls], ["call_dial"])
+
+    def test_farewell_must_be_explicit_even_after_a_miss_or_during_a_call(self):
+        self.post("lookup_catalog", query="网关 M2")
+        for phrase in ("谢谢，我还想看另一个", "不需要安装，多少钱", "谢谢", "不留资，继续了解", "我没说再见"):
+            self.assertFalse(self.post("end_session", summary=phrase)["ok"], phrase)
+        self.assertFalse(self.post("end_session", summary="再见", farewell="不需要安装，多少钱")["ok"])
+        ticket = self.ctx.owner_relay.begin(self.sid)
+        self.assertIsNotNone(ticket)
+        self.assertFalse(self.post("end_session", summary="已经留资，等待店长答复")["ok"])
+        self.assertTrue(self.ctx.owner_relay.view()[0])
+        self.assertTrue(self.post("end_session", summary="顾客问价后离店", farewell="谢谢，我先走了。")["ok"])
+        self.assertFalse(self.ctx.owner_relay.view()[0])
+
+    def test_late_http_quote_drops_audio_card_flash_and_metric(self):
+        self.st.add_catalog_item("网关 M200", price="499元/个")
+        self.st.add_catalog_item("门窗传感器 T1", price="129元/个")
+        flashed = []
+        self.ctx.on_catalog_matched = lambda row: flashed.append(row["name"])
+        original = web_server.lookup_quote
+        for switch in (False, True):
+            waiting, release = threading.Event(), threading.Event()
+            def slow(st, query):
+                quote = original(st, query)
+                if "M200" in query:
+                    waiting.set()
+                    self.assertTrue(release.wait(4))
+                return quote
+            with patch.object(web_server, "lookup_quote", side_effect=slow), ThreadPoolExecutor(max_workers=1) as pool:
+                old = pool.submit(self.post, "lookup_catalog", query="网关 M200")
+                try:
+                    self.assertTrue(waiting.wait(3))
+                    if switch:
+                        self.sid += 1
+                    new = self.post("lookup_catalog", query="门窗传感器 T1")
+                    self.assertTrue(new["quote_verified"])
+                finally:
+                    release.set()
+                answer = old.result(timeout=3)
+            self.assertFalse(answer["quote_verified"])
+            self.assertEqual(answer["guardrail_flag"], "stale_lookup")
+            self.assertNotIn("499", str(answer))
+            self.assertEqual(self.ctx.get_last_matched_item()["name"], "门窗传感器 T1")
+        self.assertEqual(flashed, ["门窗传感器 T1"] * 2)
+        self.assertEqual(self.st.get_product_metrics("2000-01-01", "2100-01-01", "hot"),
+                         [{"key": "门窗传感器 T1", "count": 2}])
 
     def test_concurrent_end_session_discards_inflight_response(self):
         waiting, release = threading.Event(), threading.Event()

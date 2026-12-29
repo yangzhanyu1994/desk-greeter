@@ -45,6 +45,10 @@ def extract_reply(lines: Any, *, live: bool) -> tuple[str, str]:
         if live and not turn.get("at"):
             return "pending", ""
         text = str(turn.get("text") or "").strip()
+        # 部分流式 ASR 会把同一个完整指令拼接两次。只折叠逐字相同的两段。
+        half = len(text) // 2
+        if half and text[:half] == text[half:] and _DIRECTIVE.fullmatch(text[:half]):
+            text = text[:half]
         match = _DIRECTIVE.fullmatch(text)
         if waiting_body and not match and not _ACK.fullmatch(text):
             # ASR 可能在“告诉客户”之后断句，只允许紧邻的同一方话语补全。
@@ -61,7 +65,9 @@ def extract_reply(lines: Any, *, live: bool) -> tuple[str, str]:
             message, status = "", "withheld"
             continue
         if (not 2 <= len(body) <= 50 or not body.isprintable() or _PRIVATE.search(unicodedata.normalize("NFKC", body))
-                or _CANCEL.search(body) or re.search(r"[。！？!?;；]|[，,](?:另外|还有|你|别|不要)", body)):
+                or _CANCEL.search(body) or re.search(
+                    r"[。！？!?;；]|[，,](?:另外|还有|你|别|不要)|(?:告诉|转告|转达给?|跟|对|和)(?:这位|那位)?(?:客户|顾客|客人|访客)", body
+                )):
             message, status = "", "withheld"
         else:
             message, status = body, "received"

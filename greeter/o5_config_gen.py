@@ -318,9 +318,13 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
                     "summary": {
                         "type": "string",
                         "description": "本次接待的一句话摘要",
-                    }
+                    },
+                    "farewell": {
+                        "type": "string",
+                        "description": "完整引用顾客最后一句明确的告别原话，如“再见”。不得从继续提问中截取词语，也不得补写或猜测。",
+                    },
                 },
-                "required": ["summary"],
+                "required": ["summary", "farewell"],
                 "additionalProperties": False,
             },
         },

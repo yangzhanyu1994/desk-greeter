@@ -112,7 +112,12 @@ def accessory_mismatch(query: str, item: Item) -> bool:
     """只有明确问到相应配件，才能把它的价格交给顾客。类别也可标明配件身份。"""
     asked = _parts(query)
     name = _parts(item.get("name", ""))
-    category = _parts(item.get("category", ""))
+    category_name = norm(item.get("category"))
+    # 门店有整机归入“数码配件”的老记录，仅在标题与完整询问明确相符时放行。
+    category = _parts(category_name)
+    if (category_name == "数码配件" and not name and models(query)
+            and terms(query) and terms(query) == terms(item.get("name", ""))):
+        category = set()
     if asked:
         return not asked.issubset(name | category)
     return bool(name or category)
@@ -120,7 +125,8 @@ def accessory_mismatch(query: str, item: Item) -> bool:
 
 def _eligible(query: str, rows: list[Item]) -> list[Item]:
     # 只有明确品名时才缩小范围。裸型号同时对应主机和配件，必须追问。
-    if not _parts(query) and not any(w in norm(query) for w in _HOST_CATEGORY_WORDS):
+    text = norm(query)
+    if not _parts(query) and not any(w in text for w in _HOST_CATEGORY_WORDS):
         return rows
     return [r for r in rows if not accessory_mismatch(query, r)]
 
@@ -157,6 +163,7 @@ def blocked(flag: str, rows: list[Item] | None = None) -> Quote:
         "fallback_not_found": "没有查到对应商品，请核对型号或联系老板确认。",
         "fallback_unpriced": "这款暂时没有确切标价，请联系老板核实。",
         "quote_changed": "商品资料刚刚发生变化，需要重新核价，请稍候。",
+        "stale_lookup": "本次查价已过期，请忽略本次结果，不要播报。",
     }[flag]
     # 不向模型、语音或屏幕传递待确认的价格（包括备注、卖点中的数字）。
     return Quote(flag, [{"id": r["id"], "name": r["name"]} for r in (rows or [])[:10]], speech)

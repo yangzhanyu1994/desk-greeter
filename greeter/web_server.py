@@ -2890,6 +2890,16 @@ def _review_visual(storage: Any, rec: Dict[str, Any], message: str, rows: List[D
     return quotes.verify_quote(storage, identity, rows, visual=True)
 
 
+def _explicit_farewell(text: str) -> bool:
+    """仅接受独立告别语。摘要里的礼貌用语、采购或留资都不等于离开。"""
+    line = re.sub(r"[ \t，,。.!！、～~“”「」]", "", text)
+    return bool(re.fullmatch(
+        r"(?:(?:顾客|访客|客户)(?:说|表示)?)?(?:好[的吧]?)?(?:谢谢[你您]?)?"
+        r"(?:再见|拜拜|回头见|下次再来|(?:我|我们)?(?:先)?走了|(?:我)?不看了|"
+        r"(?:我)?不需要了|不用了|结束接待|结束会话)(?:啦|哈|吧)?(?:谢谢[你您]?)?", line
+    ))
+
+
 def _is_loopback_client(client_address: Any) -> bool:
     """判断请求来源是否为本机回环地址。"""
     if not client_address:
@@ -2927,12 +2937,14 @@ class WebAppContext:
         ocr_api_key: Optional[str] = None,
         ocr_base_url: Optional[str] = None,
         allow_remote_tools: bool = False,
+        on_customer_activity: Optional[Callable[[], None]] = None,
     ) -> None:
         self.storage = storage
         self.notifier = notifier
         self.presets_module = presets_module
         self.config_sync_fn = config_sync_fn
         self.on_end_session = on_end_session
+        self.on_customer_activity = on_customer_activity
         self.on_catalog_matched = on_catalog_matched
         self.is_active_fn = is_active_fn or (lambda: False)
         self.pending_sync_fn = pending_sync_fn or (lambda: False)
@@ -2980,6 +2992,10 @@ class WebAppContext:
             self._last_matched_session_id = self.get_session_id_fn()
             return self._lookup_seq, self._last_matched_session_id
 
+    def lookup_current(self, seq: int, session_id: Optional[int]) -> bool:
+        with self._lock:
+            return seq == self._lookup_seq and session_id == self.get_session_id_fn()
+
     def set_last_matched_item(
         self,
         item: Optional[Dict[str, Any]],
@@ -2992,7 +3008,7 @@ class WebAppContext:
             if seq is not None and seq != self._lookup_seq:
                 return False
             cur_sid = self.get_session_id_fn()
-            if session_id is not None and cur_sid != session_id:
+            if (seq is not None or session_id is not None) and cur_sid != session_id:
                 return False
             if not item:
                 self._last_matched_item = None
@@ -3650,6 +3666,12 @@ def _make_handler_class(ctx: WebAppContext):
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "O5 工具端点仅允许本机回环地址访问"})
                     return
 
+                if ctx.on_customer_activity and path in (
+                    "/api/tools/lookup_catalog", "/api/tools/get_shop_info",
+                    "/api/tools/save_lead", "/api/tools/notify_owner",
+                ):
+                    ctx.on_customer_activity()
+
                 if path == "/api/settings":
                     body = self._read_json()
                     result = ctx.save_settings(body)
@@ -4122,15 +4144,16 @@ def _make_handler_class(ctx: WebAppContext):
                     query = str(body.get("query") or "").strip()
                     lookup_seq, lookup_sid = ctx.begin_lookup()
                     quote = lookup_quote(ctx.storage, query)
-                    items = [ctx.attach_image_url(it) for it in quote.items]
-                    if quote.item is not None:
-                        updated = ctx.set_last_matched_item(quote.item, seq=lookup_seq, session_id=lookup_sid)
+                    updated = ctx.set_last_matched_item(quote.item, seq=lookup_seq, session_id=lookup_sid)
+                    if not updated:
+                        quote = quotes.blocked("stale_lookup")
+                    elif quote.item is not None:
                         if hasattr(ctx.storage, "record_product_metric"):
                             try:
                                 ctx.storage.record_product_metric("hot", str(quote.item.get("name") or query))
                             except Exception:
                                 pass
-                        if updated and callable(ctx.on_catalog_matched):
+                        if callable(ctx.on_catalog_matched) and ctx.lookup_current(lookup_seq, lookup_sid):
                             try:
                                 ctx.on_catalog_matched(quote.item)
                             except Exception:
@@ -4140,6 +4163,9 @@ def _make_handler_class(ctx: WebAppContext):
                             ctx.storage.record_product_metric("missing", query)
                         except Exception:
                             pass
+                    if not ctx.lookup_current(lookup_seq, lookup_sid):
+                        quote = quotes.blocked("stale_lookup")
+                    items = [ctx.attach_image_url(it) for it in quote.items]
                     elapsed_ms = (time.monotonic() - t0) * 1000.0
                     ctx.record_trace(
                         stage="o5_tool_call",
@@ -4155,6 +4181,10 @@ def _make_handler_class(ctx: WebAppContext):
                         detail={"query": query, "model_tokens": sorted(quotes.models(query)),
                                 "verified": quote.verified, "item_ids": [r["id"] for r in items]},
                     )
+                    # 记录日志期间也可能换人或换品，不能把旧价格交给 O5。
+                    if not ctx.lookup_current(lookup_seq, lookup_sid):
+                        quote, items = quotes.blocked("stale_lookup"), []
+                        query = ""
                     self._send_json(HTTPStatus.OK, {
                         "ok": True, "query": query, "count": len(items), "items": items,
                         "quote_verified": quote.verified, "guardrail_flag": quote.flag,
@@ -4406,21 +4436,19 @@ def _make_handler_class(ctx: WebAppContext):
                     t0 = time.monotonic()
                     body = self._read_json()
                     summary = str(body.get("summary") or "接待结束").strip()
-                    # 防误挂断护栏：在真实活跃会话中，若刚查完商品不足 12 秒（完整 2-3 句介绍窗口）且摘要未体现明确道别，则拒绝提前结束
-                    recent_match = ctx.get_last_matched_item(max_age_sec=12.0)
-                    farewell_words = ("再见", "拜拜", "离开", "走了", "不看", "不需要", "谢谢")
-                    if (
-                        ctx.is_active_fn()
-                        and recent_match is not None
-                        and not any(w in summary for w in farewell_words)
-                    ):
+                    # 新版工具要求独立的顾客原话，旧版只兼容整句为明确告别的摘要。
+                    farewell = str(body.get("farewell", summary) or "").strip()
+                    if ctx.is_active_fn() and not _explicit_farewell(farewell):
+                        waiting = ctx.owner_relay.view()[0]
+                        guidance = ("仍在等待店长回话，请保留接待。" if waiting else
+                                    "顾客尚未明确道别，请继续接待并等待回应。")
                         ctx.record_trace(
                             stage="o5_tool_call",
                             model_name="MiniCPM-o-5.0",
                             deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
                             tool_name="end_session",
                             input_summary=f"summary={summary[:50]}",
-                            decision_summary="防误挂断护栏拦截：刚完成商品查询不足 12s 且顾客未明确道别，要求继续完整讲解",
+                            decision_summary=guidance,
                             guardrail_flag="guard_blocked",
                             latency_ms=(time.monotonic() - t0) * 1000.0,
                         )
@@ -4429,7 +4457,7 @@ def _make_handler_class(ctx: WebAppContext):
                             {
                                 "ok": False,
                                 "summary": summary,
-                                "message": "刚刚完成商品查询，顾客尚未明确道别，请先完整报出价格与功能并继续等待顾客回应，切勿现在结束会话。",
+                                "message": guidance,
                             },
                         )
                         return

@@ -354,6 +354,7 @@ class DeskGreeterApp:
             presets_module=presets,
             config_sync_fn=self._handle_config_sync,
             on_end_session=self._handle_web_end_session,
+            on_customer_activity=self.supervisor.resume_on_customer_activity,
             on_catalog_matched=self._handle_catalog_matched,
             is_active_fn=lambda: self.guard.state in (
                 GuardState.HANDOFF_ACTIVE,
