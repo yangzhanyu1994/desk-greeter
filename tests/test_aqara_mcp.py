@@ -173,6 +173,72 @@ class TestAqaraMcp(unittest.TestCase):
                 self.assertIn("触发失败", res_err["say"])
                 self.assertNotIn("tok_secret_123", json.dumps(res_err))
 
+    def test_home_id_is_not_the_scene_id(self):
+        table = {"outputs": [["homeId", "sceneName", "sceneId"],
+                             ["house", "开门", "morning"], ["house", "闭店", "night"]]}
+        self.assertEqual([s["id"] for s in aqara_mcp.parse_scenes(table)], ["morning", "night"])
+
+    def test_scene_preview_no_write_and_single_inflight_operation(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+        aqara_mcp.reset_scene_cooldown()
+        self.addCleanup(aqara_mcp.reset_scene_cooldown)
+        received, go = threading.Event(), threading.Event()
+        calls = []
+        def send(url, body, headers, timeout):
+            calls.append(json.loads(body)["params"]["arguments"])
+            received.set()
+            go.wait(3)
+            return 200, json.dumps({"id": 1, "result": {"structuredContent": {"ok": True}}})
+        with tempfile.TemporaryDirectory() as tmp, storage.GreeterStorage(":memory:") as st:
+            config = Path(tmp) / "config.json"
+            st.set_setting("shop_status", "营业中")
+            def check(action="close_shop", confirmed=""):
+                return aqara_mcp.run_shop_scene(st, action, config, send, source="test",
+                                                confirmed_scene_id=confirmed)
+            self.assertEqual(check()["scene_status"], "unconfigured")
+            aqara_mcp.save_aqara_config({"enabled": True, "token": "mock", "mcp_url": "https://test.invalid",
+                                         "open_scene_id": "day", "close_scene_id": "night"}, config)
+            self.assertEqual(check()["scene_status"], "preview")
+            self.assertEqual(check(confirmed="stale")["scene_status"], "preview")
+            self.assertEqual(calls, [])
+            self.assertEqual(st.get_setting("shop_status"), "营业中")
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                task = pool.submit(check, "close_shop", "night")
+                try:
+                    self.assertTrue(received.wait(2))
+                    self.assertEqual(check(confirmed="night")["scene_status"], "busy")
+                    self.assertEqual(check("open_shop", "day")["scene_status"], "busy")
+                    self.assertEqual(st.get_setting("shop_status"), "营业中")
+                finally:
+                    go.set()
+                self.assertEqual(task.result()["scene_status"], "executed")
+            self.assertEqual(calls, [{"sceneId": "night"}])
+            self.assertEqual(st.get_setting("status_label"), "已打烊")
+            self.assertEqual(st.get_setting("shop_status"), "已打烊")
+
+    def test_ambiguous_or_failed_receipt_preserves_business_state(self):
+        from unittest.mock import patch
+        aqara_mcp.reset_scene_cooldown()
+        self.addCleanup(aqara_mcp.reset_scene_cooldown)
+        with tempfile.TemporaryDirectory() as tmp, storage.GreeterStorage(":memory:") as st:
+            config = Path(tmp) / "config.json"
+            st.set_setting("shop_status", "营业中")
+            aqara_mcp.save_aqara_config({"enabled": True, "token": "mock", "mcp_url": "https://test.invalid",
+                                         "close_scene_id": "night"}, config)
+            def trigger(payload):
+                def send(*args):
+                    return 200, json.dumps({"id": 1, "result": {"structuredContent": payload}})
+                return aqara_mcp.run_shop_scene(st, "close_shop", config, send)
+            for data in ({"code":0, "status":"pending"}, {"success":False}, {"ok":False}, {}):
+                self.assertFalse(trigger(data)["ok"])
+                self.assertEqual(st.get_setting("shop_status"), "营业中")
+            with patch.object(st, "update_settings", side_effect=OSError("mock storage error")):
+                res = trigger({"code":0})
+                self.assertEqual(res["scene_status"], "executed_status_unsaved")
+                self.assertFalse(res["ok"])
+                self.assertEqual(st.get_setting("shop_status"), "营业中")
+
     def test_o5_config_includes_run_shop_scene(self) -> None:
         cfg = o5_config_gen.build_o5_config(settings={"shop_name": "Aqara 测试店"})
         tools = {t["name"]: t for t in cfg["tools"]["custom"]["http"]}

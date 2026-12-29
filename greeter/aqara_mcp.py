@@ -40,6 +40,7 @@ _ADDR_RE = re.compile(
     r"[\u4e00-\u9fa5A-Za-z0-9]{2,12}(?:省|市|区|县|镇|街道|大道|路|街|巷|弄|小区|花园|大厦|广场|号楼|栋|单元|室|号)"
 )
 _scene_cooldown_lock = threading.Lock()
+_scene_execution_lock = threading.Lock()
 _last_scene_exec: dict[str, float] = {}
 
 
@@ -270,8 +271,9 @@ def parse_scenes(payload: Any) -> list[dict[str, str]]:
             outputs = node.get("outputs")
             if isinstance(outputs, list) and len(outputs) >= 2 and isinstance(outputs[0], list):
                 headers = [str(h or "").strip().lower() for h in outputs[0]]
-                id_idx = next((i for i, h in enumerate(headers) if "id" in h), None)
-                name_idx = next((i for i, h in enumerate(headers) if "name" in h or "名" in h), None)
+                keys = [re.sub(r"[ _-]", "", h) for h in headers]
+                id_idx = next((keys.index(k) for k in ("sceneid", "场景id", "场景编号", "id") if k in keys), None)
+                name_idx = next((keys.index(k) for k in ("scenename", "场景名称", "场景名", "name", "名称") if k in keys), None)
                 if id_idx is not None:
                     for row in outputs[1:]:
                         if isinstance(row, list) and id_idx < len(row):
@@ -384,7 +386,7 @@ class AqaraMcpClient:
             if payload.get("ok") is False or payload.get("success") is False:
                 raise ValueError("Aqara 场景执行被服务端拒绝")
             st = str(payload.get("status") or "").strip().lower()
-            if st in ("error", "failed", "fail", "offline", "timeout", "rejected"):
+            if st and st not in ("ok", "success", "executed", "done"):
                 raise ValueError(f"Aqara 场景执行状态异常: {st}")
             has_ok_signal = (
                 (code is not None and str(code) in ("0", "200"))
@@ -648,8 +650,22 @@ def run_shop_scene(
     source: str = "admin",
     passphrase: str = "",
     cooldown_seconds: float = DEFAULT_SCENE_COOLDOWN_SECONDS,
+    confirmed_scene_id: str = "",
 ) -> dict[str, Any]:
-    """执行受控门店场景（open_shop / close_shop）并同步店铺营业状态。"""
+    """松果板只服务一家店。执行期间拒绝重入，避免重复指令或开闭店交错。"""
+    if not _scene_execution_lock.acquire(blocking=False):
+        return {"ok": False, "action": action, "scene_status": "busy", "shop_status": "",
+                "say": "已有门店场景正在处理，本次没有重复执行。"}
+    try:
+        return _execute_shop_scene(storage, action, config_path, http_post, source,
+                                   passphrase, cooldown_seconds, confirmed_scene_id)
+    finally:
+        _scene_execution_lock.release()
+
+
+def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
+                        http_post: HttpPostFn | None, source: str, passphrase: str,
+                        cooldown_seconds: float, confirmed_scene_id: str) -> dict[str, Any]:
     norm = str(action or "").strip().lower()
     if norm not in ALLOWED_ACTIONS:
         return {
@@ -702,7 +718,7 @@ def run_shop_scene(
                 "ok": False,
                 "action": norm,
                 "scene_status": "cooldown",
-                "shop_status": target_shop_status,
+                "shop_status": "",
                 "say": f"刚刚已执行过{label}操作，请勿在 {int(cooldown_seconds)} 秒内重复触发。",
             }
 
@@ -712,12 +728,25 @@ def run_shop_scene(
     token = str(cfg.get("token") or "").strip()
     enabled = bool(cfg.get("enabled"))
 
-    # 先同步本地店铺营业状态（即使 Aqara 未配置也能切营业/打烊状态）
-    if storage is not None and hasattr(storage, "set_setting"):
+    ready = bool(enabled and mcp_url and token and scene_id)
+    if source == "test":
+        if not ready:
+            return {"ok": False, "scene_status": "unconfigured", "action": norm,
+                    "say": "请先启用联动并保存完整场景配置。未更改设备或营业状态。"}
+        if confirmed_scene_id != scene_id:
+            return {"ok": True, "scene_status": "preview", "scene_id": scene_id, "action": norm,
+                    "say": f"将执行已保存的{label}场景「{scene_name}」（{scene_id}），"
+                           f"并切换营业状态为{target_shop_status}。这会实际操作设备，确认执行吗？"}
+
+    def save_status() -> bool:
         try:
-            storage.set_setting("shop_status", target_shop_status)
+            if hasattr(storage, "update_settings"):
+                storage.update_settings({"shop_status": target_shop_status, "status_label": target_shop_status})
+            else:
+                storage.set_setting("shop_status", target_shop_status)
+            return True
         except Exception:
-            pass
+            return False
 
     review = build_daily_review(storage) if norm == "close_shop" else None
     summary = review["speech"] if review is not None else _build_open_summary(storage)
@@ -736,7 +765,11 @@ def run_shop_scene(
         else None
     )
 
-    if not enabled or not mcp_url or not token or not scene_id:
+    if not ready:
+        # 保留原有单独切换本地营业状态的能力。管理台预览已在上方无副作用返回。
+        if not save_status():
+            return {"ok": False, "action": norm, "scene_status": "storage_error", "shop_status": "",
+                    "say": "营业状态保存失败，未执行设备联动，请人工核对。"}
         out: dict[str, Any] = {
             "ok": False,
             "action": norm,
@@ -754,11 +787,18 @@ def run_shop_scene(
 
     client = AqaraMcpClient(mcp_url=mcp_url, token=token, http_post=http_post)
     try:
-        client.run_scene(
-            scene_id=scene_id,
-            tool_name=str(cfg.get("scene_tool_name") or "scene_run"),
-            id_param=str(cfg.get("scene_id_param") or "sceneId"),
-        )
+        id_param = str(cfg.get("scene_id_param") or "sceneId")
+        value = scene_id
+        if id_param in ("name", "sceneName"):
+            # 仅名称接口要从同一个家庭中反查唯一名称，绝不能把编号当名称发送。
+            available, _, _ = client.list_scenes()
+            names = [x["name"] for x in available if x["id"] == scene_id]
+            if (len(names) != 1 or names[0] == scene_id
+                    or sum(x["name"] == names[0] for x in available) != 1):
+                raise ValueError("不能确定唯一场景名称，请重新绑定。")
+            value = scene_name = names[0]
+        client.run_scene(scene_id=value, tool_name=str(cfg.get("scene_tool_name") or "scene_run"),
+                         id_param=id_param)
         with _scene_cooldown_lock:
             _last_scene_exec[norm] = time.monotonic()
     except Exception as exc:
@@ -770,17 +810,17 @@ def run_shop_scene(
             "action": norm,
             "scene_status": "error",
             "scene_name": scene_name,
-            "shop_status": target_shop_status,
+            "shop_status": "",
             "error": err_msg[:160],
-            "say": (
-                f"门店状态已切换为{target_shop_status}。{summary}"
-                f"但 Aqara {label}场景触发失败，请手动检查灯光与安防设备。"
-            ),
+            "say": f"Aqara {label}场景触发失败或未被确认，营业状态未切换。请先核对现场设备。{summary}",
         }
         if public_review is not None:
             out_err["daily_review"] = public_review if source == "voice" else review
         return out_err
 
+    if not save_status():
+        return {"ok": False, "action": norm, "scene_status": "executed_status_unsaved", "shop_status": "",
+                "say": "场景已返回成功，但营业状态未保存。请人工核对，勿重复执行。"}
     if norm == "open_shop":
         say = f"早上好，已为您启动 Aqara「{scene_name}」场景，门店已进入营业中。{summary}"
     else:

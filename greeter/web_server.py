@@ -995,8 +995,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="actions" style="flex-wrap:wrap;gap:8px;">
         <button type="button" class="btn btn-primary" id="btnSaveAqara">保存场景配置</button>
         <button type="button" class="btn" id="btnFetchAqaraScenes">拉取场景列表</button>
-        <button type="button" class="btn" id="btnTestAqaraOpen">测试开店</button>
-        <button type="button" class="btn" id="btnTestAqaraClose">测试闭店</button>
+        <button type="button" class="btn" id="btnTestAqaraOpen">预览开店</button>
+        <button type="button" class="btn" id="btnTestAqaraClose">预览闭店</button>
       </div>
       <div class="hint" id="aqaraSceneListBox" style="margin-top:8px;"></div>
     </div>
@@ -1352,6 +1352,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   function fillSettingsForm(s) {
     $('shopName').value = s.shop_name || '';
     $('statusLabel').value = s.shop_status || s.status_label || '营业中';
+    $('statusLabel').dataset.loaded = $('statusLabel').value;
     $('businessHours').value = s.open_hours || s.business_hours || '';
     $('voiceName').value = s.voice || 'builtin:zh-female-bright';
     $('welcomeMessage').value = s.welcome_msg || s.welcome_message || '';
@@ -1717,6 +1718,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     };
     var ocrKey = $('ocrApiKey').value.trim();
     if (ocrKey) payload.ocr_api_key = ocrKey;
+    if (statusVal === $('statusLabel').dataset.loaded) {
+      delete payload.shop_status;
+      delete payload.status_label;
+    }
     return payload;
   }
 
@@ -2383,37 +2388,54 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           .catch(function(e) { showToast(e.message, 'err'); });
       });
     }
-    if ($('btnTestAqaraOpen')) {
-      $('btnTestAqaraOpen').addEventListener('click', function() {
-        apiJson('/api/aqara/test', { method: 'POST', body: JSON.stringify({ action: 'open_shop' }) })
-          .then(function(res) { showToast(res.say || '已触发开店测试', res.ok ? 'ok' : 'err'); loadState(); })
-          .catch(function(e) { showToast(e.message, 'err'); });
-      });
+    function previewShop(action) {
+      var open = $('btnTestAqaraOpen'), close = $('btnTestAqaraClose');
+      open.disabled = close.disabled = true;
+      function request(id) {
+        return apiJson('/api/aqara/test', { method: 'POST',
+          body: JSON.stringify({action: action, confirmed_scene_id: id}) });
+      }
+      request('').then(function(preview) {
+        if (preview.scene_status !== 'preview') { showToast(preview.say, 'err'); return; }
+        if (!window.confirm(preview.say)) return;
+        return request(preview.scene_id).then(function(res) {
+          if (res.scene_status === 'preview') {
+            showToast('场景配置发生变化，请重新预览。', 'err');
+            return;
+          }
+          showToast(res.say, res.ok ? 'ok' : 'err');
+          loadState();
+          loadDailyReview();
+        });
+      }).catch(function(e) { showToast(e.message, 'err'); })
+        .finally(function() { open.disabled = close.disabled = false; });
     }
-    if ($('btnTestAqaraClose')) {
-      $('btnTestAqaraClose').addEventListener('click', function() {
-        apiJson('/api/aqara/test', { method: 'POST', body: JSON.stringify({ action: 'close_shop' }) })
-          .then(function(res) { showToast(res.say || '已触发闭店测试', res.ok ? 'ok' : 'err'); loadState(); })
-          .catch(function(e) { showToast(e.message, 'err'); });
-      });
-    }
+    $('btnTestAqaraOpen').addEventListener('click', function() { previewShop('open_shop'); });
+    $('btnTestAqaraClose').addEventListener('click', function() { previewShop('close_shop'); });
     loadAqaraStatus();
 
-    var lastReviewText = '';
+    var lastReviewText = '', reviewVersion = 0;
     var currentReviewPeriod = 'day';
     function loadDailyReview(period) {
       if (period) currentReviewPeriod = period;
+      var version = ++reviewVersion;
+      lastReviewText = '';
+      $('btnCopyReview').disabled = true;
       if (!$('dailyReviewBox')) return;
+      $('dailyReviewBox').textContent = '正在读取经营复盘…';
       var btns = document.querySelectorAll('[data-review-period]');
       for (var i = 0; i < btns.length; i++) {
         var p = btns[i].getAttribute('data-review-period');
         btns[i].className = p === currentReviewPeriod ? 'btn btn-primary' : 'btn';
       }
       apiJson('/api/daily_review?period=' + encodeURIComponent(currentReviewPeriod)).then(function(res) {
+        if (version !== reviewVersion) return;
         var rev = res.review || {};
         lastReviewText = rev.report_text || '';
+        $('btnCopyReview').disabled = !lastReviewText;
         $('dailyReviewBox').textContent = lastReviewText || '当前周期暂无接待或留资数据。';
       }).catch(function() {
+        if (version !== reviewVersion) return;
         $('dailyReviewBox').textContent = '经营复盘加载失败，请点击刷新重试。';
       });
     }
@@ -4422,7 +4444,13 @@ def _make_handler_class(ctx: WebAppContext):
                     body = self._read_json()
                     action = str(body.get("action") or "").strip().lower()
                     cfg_path = ctx.data_dir / "aqara_mcp.json"
-                    res = aqara_mcp.run_shop_scene(ctx.storage, action, config_path=cfg_path)
+                    res = aqara_mcp.run_shop_scene(
+                        ctx.storage, action, config_path=cfg_path, source="test",
+                        confirmed_scene_id=str(body.get("confirmed_scene_id") or ""),
+                    )
+                    if res.get("scene_status") == "preview":
+                        self._send_json(HTTPStatus.OK, res)
+                        return
                     ctx.record_trace(
                         stage="admin_aqara_test",
                         model_name="Aqara-MCP",

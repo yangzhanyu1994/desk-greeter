@@ -958,6 +958,19 @@ class TestWebServerE2E(unittest.TestCase):
         )
         return status, json.loads(raw.decode("utf-8"))
 
+    def test_aqara_preview_http_only(self) -> None:
+        self.store.set_setting("shop_status", "营业中")
+        web_server.aqara_mcp.save_aqara_config(
+            {"enabled": True, "token": "fixture", "mcp_url": "https://mock.invalid", "close_scene_id": "night"},
+            self.data_dir / "aqara_mcp.json",
+        )
+        web_server.aqara_mcp.reset_scene_cooldown()
+        status, payload = self._json_post("/api/aqara/test", {"action": "close_shop"})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["scene_status"], "preview")
+        self.assertEqual(self.store.get_setting("shop_status"), "营业中")
+        self.assertNotIn("fixture", str(payload))
+
     def test_full_http_endpoints(self) -> None:
         # 1. GET /
         st, html_bytes, _ = self._req("GET", "/")
