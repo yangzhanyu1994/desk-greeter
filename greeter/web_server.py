@@ -4,12 +4,13 @@
 1. 提供移动端自适应的老板配店后台 HTML（纯内联 CSS/JS，无外部 CDN，无 Emoji）。
 2. 提供管理台 REST API：状态查询、店铺设置与 4 套预设应用、商品库 CRUD、
    拍照 OCR 导入、老板二维码上传与预览、通知测试、UTF-8 BOM CSV 导出。
-3. 提供 5 个 O5 Harness 自定义 HTTP 工具端点（仅接受 JSON POST）：
+3. 提供 6 个 O5 Harness 自定义 HTTP 工具端点（仅接受 JSON POST）：
    - POST /api/tools/lookup_catalog
    - POST /api/tools/get_shop_info
    - POST /api/tools/save_lead
    - POST /api/tools/notify_owner
    - POST /api/tools/end_session
+   - POST /api/tools/run_shop_scene（Aqara 开店/闭店白名单场景 + 晚间留资盘点）
 4. 严格执行请求体大小限制、PNG 魔数校验、路径安全检查与畸形 JSON 返回 400。
 """
 
@@ -4045,7 +4046,7 @@ def _make_handler_class(ctx: WebAppContext):
                     )
                     return
 
-                # ---------------- 5 个 O5 HTTP 工具端点 ----------------
+                # ---------------- 6 个 O5 HTTP 工具端点 ----------------
                 if path == "/api/tools/lookup_catalog":
                     t0 = time.monotonic()
                     body = self._read_json()

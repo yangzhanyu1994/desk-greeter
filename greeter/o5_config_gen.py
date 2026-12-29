@@ -3,7 +3,7 @@
 核心原则：
 1. 保留现有 /root/o5_config.json 中的 apiKey 等鉴权字段，绝不破坏；
 2. 基于官方 config.example.json（缺失时回退内置安全最小模板）合成目标配置；
-3. 注入 foreground、audio.outputVolume、5 个 HTTP 工具 schema 并预留 AgentHand MCP 字段；
+3. 注入 foreground、audio.outputVolume、6 个 HTTP 工具 schema（含受控 run_shop_scene）并预留 AgentHand MCP 字段；
 4. 原子写入（同目录临时文件 + flush + fsync + os.replace）；
 5. ACTIVE 态下通过 safe_sync 延迟落盘，仅标记 pending_sync。
 """
@@ -209,7 +209,7 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
 
 
 def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, Any]]:
-    """生成 5 个对齐官方 o5-harness-rs（PRD 6.2）的 HTTP 自定义工具定义。"""
+    """生成 6 个对齐官方 o5-harness-rs 的 HTTP 自定义工具定义（含受控 run_shop_scene）。"""
     prefix = base_url.rstrip("/")
     return [
         {

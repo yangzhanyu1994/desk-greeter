@@ -24,7 +24,7 @@
 ```mermaid
 flowchart LR
     A["待机态 STANDBY<br/>板端 NPU 运行 YOLO11n<br/>路人经过 0 云端消耗"] -->|"近距停留 1.5s"| B["唤醒过渡<br/>补光灯闪 1 次<br/>本地播报 VoxCPM2 迎宾语"]
-    B -->|"释放摄像头 0.4s 冷却"| C["接待态 ACTIVE<br/>MiniCPM-o-5.0 全双工视听<br/>5 个本地 HTTP 业务工具"]
+    B -->|"释放摄像头 0.4s 冷却"| C["接待态 ACTIVE<br/>MiniCPM-o-5.0 全双工视听<br/>6 个本地 HTTP 业务工具"]
     C -->|"举物命中 SKU"| D["声光电屏四联动<br/>补光灯连闪 2 次<br/>2.4 寸屏出实拍图与标价"]
     C -->|"顾客留资 save_lead"| E["零电脑中转强触达<br/>内置 Tailscale 直连 AgentHand<br/>call_dial 自动给老板打 AI 电话"]
     E -->|"本次通话的明确转达语"| C
@@ -35,7 +35,7 @@ flowchart LR
 
 **工程说明**
 
-- **零第三方重依赖**：后台 Web 管理台、5 个 O5 HTTP 工具、SQLite 检索引擎与多通道通知器均以 **纯 Python 标准库** 实现，后台常驻内存 `<= 30 MB`；
+- **零第三方重依赖**：后台 Web 管理台、6 个 O5 HTTP 工具、SQLite 检索引擎、Aqara MCP 场景客户端与多通道通知器均以 **纯 Python 标准库** 实现，后台常驻内存 `<= 30 MB`；
 - **本地存储**　商品库、核对图与 OAuth 凭证留在设备私有数据目录，不随源码发布。
 - **验证范围（2026-12-28 实板更新）**：已将 `57a6d57` 部署至松果 CAM 实板并保留现有门店数据（`738` 条商品、`43` 项配置与原有 AgentHand 授权），本机 `70` 项自动化测试与 `8` 项 O5 模拟通过；独立核价、无口令拦截与老板双向通话回话已完成真机验收。其余边界用例见[检查清单](docs/HOME_TEST_CHECKLIST.md)。
 
@@ -47,7 +47,7 @@ flowchart LR
 
 | 业务环节 | 实际接入模型 | 部署与调用方式 | 真实承担的核心能力与决策 |
 | :--- | :--- | :--- | :--- |
-| **实时全双工视听接待** | **`MiniCPM-o-5.0`** | 松果 CAM `o5-harness-rs`（`omniMode: video`, `protocolVersion: 5`） | 实时看懂顾客举起的实物与包装，看不清主动语音引导拿近/放远；自然可打断对话；自主决策调用 `lookup_catalog`、`get_shop_info`、`save_lead`、`notify_owner`、`end_session` 五个本地工具 |
+| **实时全双工视听接待** | **`MiniCPM-o-5.0`** | 松果 CAM `o5-harness-rs`（`omniMode: video`, `protocolVersion: 5`） | 实时看懂顾客举起的实物与包装，看不清主动语音引导拿近/放远；自然可打断对话；自主决策调用 `lookup_catalog`、`get_shop_info`、`save_lead`、`notify_owner`、`end_session`、`run_shop_scene` 六个本地工具 |
 | **无文字新品建档 & 价目表建库** | **`MiniCPM-V-4.7-35B-A3B`** | 面壁 MAP API | 1. **拍照说价 10 秒上新**：对无包装/无文字新品拍照并语音说价，提取品类/颜色/材质等外观词写入库中；<br>2. **拍价目表 OCR 建库**：拍门店纸质价目表批量解析结构化商品，无标价项强制标「待确认」 |
 | **走近零延迟迎宾语音** | **`VoxCPM2`** | 面壁 MAP API + 本地 WAV 缓存 | 预先将欢迎语合成缓存在设备端，顾客走近瞬间经本地声卡零延迟播报，同时驱动管理台模拟接待播报 |
 | **管理台模拟接待对话** | **`MiniCPM5-15B-A2.5B`** | 面壁 MAP API | 支撑 `:8088` 网页管理台「模拟接待员 · 语音 + 拍照实测」，实现相似型号歧义追问与多款式齐全列举 |
@@ -124,7 +124,7 @@ flowchart LR
 ## 7. 快速验证与文档索引
 
 ```bash
-# 运行自动化测试，包括模拟 AgentHand 通话
+# 运行全部自动化测试（75 项），包括模拟 AgentHand 通话、独立核价、Aqara MCP 与晚间留资盘点
 python3 -m unittest discover -s tests -v
 
 # 零设备本地模拟 O5 完整工具调用链（8/8）
