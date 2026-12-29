@@ -14,6 +14,8 @@ import json
 import os
 import re
 import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,14 +28,25 @@ from greeter import storage as storage_mod
 
 DEFAULT_AQARA_CONFIG_PATH = Path(__file__).resolve().parent.parent / "data" / "aqara_mcp.json"
 DEFAULT_TIMEOUT_SECONDS = 12.0
+DEFAULT_SCENE_COOLDOWN_SECONDS = 30.0
 ALLOWED_ACTIONS = ("open_shop", "close_shop")
 
 _ACTION_LABELS = {
     "open_shop": ("开店营业", "营业中"),
     "close_shop": ("闭店下班", "已打烊"),
 }
+_ADDR_RE = re.compile(
+    r"[\u4e00-\u9fa5A-Za-z0-9]{2,12}(?:省|市|区|县|镇|街道|大道|路|街|巷|弄|小区|花园|大厦|广场|号楼|栋|单元|室|号)"
+)
+_scene_cooldown_lock = threading.Lock()
+_last_scene_exec: dict[str, float] = {}
 
-HttpPostFn = Callable[[str, bytes, dict[str, str], float], tuple[int, str]]
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """禁止跟随 HTTP 3xx 重定向，防止 Authorization Bearer 跨站泄露。"""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
 
 
 def _default_http_post(
@@ -42,16 +55,20 @@ def _default_http_post(
     headers: dict[str, str],
     timeout_seconds: float,
 ) -> tuple[int, str]:
-    """使用标准库 urllib 发送 MCP JSON-RPC POST 请求，禁止自动跟随异常重定向泄露令牌。"""
+    """使用标准库 urllib 发送 MCP JSON-RPC POST 请求，禁止自动重定向泄露令牌。"""
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     req = urllib.request.Request(url=url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+        with opener.open(req, timeout=timeout_seconds) as resp:
             status = getattr(resp, "status", 200)
             raw = resp.read().decode("utf-8", errors="replace")
             return int(status), raw
     except urllib.error.HTTPError as exc:
         raw = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
         return int(exc.code), raw
+
+
+HttpPostFn = Callable[[str, bytes, dict[str, str], float], tuple[int, str]]
 
 
 def _validate_mcp_url(url: str) -> str:
@@ -86,6 +103,7 @@ def load_aqara_config(config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH) -> di
     path = Path(config_path)
     default = {
         "enabled": False,
+        "allow_voice_control": False,
         "mcp_url": "",
         "token": "",
         "open_scene_id": "",
@@ -115,6 +133,8 @@ def save_aqara_config(
     current = load_aqara_config(path)
     if "enabled" in updates:
         current["enabled"] = bool(updates.get("enabled"))
+    if "allow_voice_control" in updates:
+        current["allow_voice_control"] = bool(updates.get("allow_voice_control"))
     if "mcp_url" in updates:
         url_val = str(updates.get("mcp_url") or "").strip()
         current["mcp_url"] = _validate_mcp_url(url_val) if url_val else ""
@@ -154,6 +174,7 @@ def get_public_aqara_status(config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH)
     cfg = load_aqara_config(config_path)
     return {
         "enabled": bool(cfg.get("enabled")),
+        "allow_voice_control": bool(cfg.get("allow_voice_control")),
         "mcp_url_masked": _mask_endpoint(str(cfg.get("mcp_url") or "")),
         "has_mcp_url": bool(str(cfg.get("mcp_url") or "").strip()),
         "has_token": bool(str(cfg.get("token") or "").strip()),
@@ -339,13 +360,33 @@ class AqaraMcpClient:
             {"name": tool_name, "arguments": {id_param: clean_id}},
         )
         payload = _extract_payload(result)
+        if not payload:
+            raise ValueError("Aqara 场景执行未返回明确回执")
         if isinstance(payload, dict):
+            if "raw_text" in payload:
+                raw_t = str(payload.get("raw_text") or "").strip().lower()
+                if any(bad in raw_t for bad in ("offline", "fail", "error", "离线", "失败", "拒绝", "超时", "未执行")):
+                    raise ValueError(f"Aqara 场景执行返回异常文本: {raw_t[:80]}")
+                if not any(good in raw_t for good in ("success", "ok", "executed", "已执行", "成功")):
+                    raise ValueError("Aqara 场景执行未确认成功")
             code = payload.get("code")
             if code is not None and str(code) not in ("0", "200"):
                 raise ValueError(f"Aqara 场景执行返回错误码: {code}")
-            if payload.get("ok") is False:
+            if payload.get("ok") is False or payload.get("success") is False:
                 raise ValueError("Aqara 场景执行被服务端拒绝")
-        return {"ok": True, "payload": payload}
+            st = str(payload.get("status") or "").strip().lower()
+            if st in ("error", "failed", "fail", "offline", "timeout", "rejected"):
+                raise ValueError(f"Aqara 场景执行状态异常: {st}")
+            has_ok_signal = (
+                (code is not None and str(code) in ("0", "200"))
+                or payload.get("ok") is True
+                or payload.get("success") is True
+                or st in ("ok", "success", "executed", "done")
+            )
+            if not has_ok_signal:
+                raise ValueError("Aqara 场景执行缺少明确成功回执")
+            return {"ok": True, "payload": payload}
+        raise ValueError("Aqara 场景执行回执格式异常")
 
 
 def build_daily_review(storage: Any, date_prefix: str = "") -> dict[str, Any]:
@@ -364,9 +405,15 @@ def build_daily_review(storage: Any, date_prefix: str = "") -> dict[str, Any]:
     pending_leads: list[dict[str, str]] = []
     notified_today = 0
     today_lead_count = 0
-    if storage is not None and hasattr(storage, "list_recent_leads"):
+    if storage is not None:
         try:
-            for row in storage.list_recent_leads(limit=100) or []:
+            if hasattr(storage, "list_leads_by_date"):
+                lead_rows = storage.list_leads_by_date(day) or []
+            elif hasattr(storage, "list_recent_leads"):
+                lead_rows = storage.list_recent_leads(limit=1000) or []
+            else:
+                lead_rows = []
+            for row in lead_rows:
                 created = str(row.get("created_at") or "")
                 if day and not created.startswith(day):
                     continue
@@ -375,7 +422,7 @@ def build_daily_review(storage: Any, date_prefix: str = "") -> dict[str, Any]:
                     notified_today += 1
                 else:
                     raw_name = str(row.get("visitor_name") or "未留名")
-                    raw_intent = str(row.get("intent") or "咨询意向")
+                    raw_intent = _ADDR_RE.sub("[地址已脱敏]", str(row.get("intent") or "咨询意向"))
                     pending_leads.append(
                         {
                             "created_at": created[11:16] if len(created) >= 16 else created,
@@ -478,11 +525,20 @@ def _build_open_summary(storage: Any) -> str:
         return ""
 
 
+def reset_scene_cooldown() -> None:
+    """清空门店场景防重冷却记录（供单元测试隔离使用）。"""
+    with _scene_cooldown_lock:
+        _last_scene_exec.clear()
+
+
 def run_shop_scene(
     storage: Any,
     action: str,
     config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH,
     http_post: HttpPostFn | None = None,
+    *,
+    source: str = "admin",
+    cooldown_seconds: float = DEFAULT_SCENE_COOLDOWN_SECONDS,
 ) -> dict[str, Any]:
     """执行受控门店场景（open_shop / close_shop）并同步店铺营业状态。"""
     norm = str(action or "").strip().lower()
@@ -497,6 +553,29 @@ def run_shop_scene(
 
     label, target_shop_status = _ACTION_LABELS[norm]
     cfg = load_aqara_config(config_path)
+
+    # 语音工具默认禁止直控真实设备，必须由店长在管理台显式开启 allow_voice_control
+    if source == "voice" and not bool(cfg.get("allow_voice_control")):
+        return {
+            "ok": False,
+            "action": norm,
+            "scene_status": "confirmation_required",
+            "shop_status": "",
+            "say": f"为防止误操作，当前未开启语音直控。请在管理台「店铺设置」确认授权后再执行{label}。",
+        }
+
+    now_mono = time.monotonic()
+    with _scene_cooldown_lock:
+        last_ts = _last_scene_exec.get(norm)
+        if cooldown_seconds > 0 and last_ts is not None and (now_mono - last_ts) < cooldown_seconds:
+            return {
+                "ok": False,
+                "action": norm,
+                "scene_status": "cooldown",
+                "shop_status": target_shop_status,
+                "say": f"刚刚已执行过{label}操作，请勿在 {int(cooldown_seconds)} 秒内重复触发。",
+            }
+
     scene_id = str(cfg.get("open_scene_id" if norm == "open_shop" else "close_scene_id") or "").strip()
     scene_name = str(cfg.get("open_scene_name" if norm == "open_shop" else "close_scene_name") or "").strip() or label
     mcp_url = str(cfg.get("mcp_url") or "").strip()
@@ -512,6 +591,20 @@ def run_shop_scene(
 
     review = build_daily_review(storage) if norm == "close_shop" else None
     summary = review["speech"] if review is not None else _build_open_summary(storage)
+    # 语音工具端仅返回纯聚合数字，不暴露 pending_leads 明细或报告全文
+    public_review = (
+        {
+            "date": review["date"],
+            "sessions_today": review["sessions_today"],
+            "leads_today": review["leads_today"],
+            "notified_today": review["notified_today"],
+            "pending_leads_count": review["pending_leads_count"],
+            "hot_queries": review["hot_queries"],
+            "missing_queries": review["missing_queries"],
+        }
+        if review is not None
+        else None
+    )
 
     if not enabled or not mcp_url or not token or not scene_id:
         out: dict[str, Any] = {
@@ -525,8 +618,8 @@ def run_shop_scene(
                 f"但 Aqara {label}场景尚未配置，未能联动控制灯光或安防。"
             ),
         }
-        if review is not None:
-            out["daily_review"] = review
+        if public_review is not None:
+            out["daily_review"] = public_review if source == "voice" else review
         return out
 
     client = AqaraMcpClient(mcp_url=mcp_url, token=token, http_post=http_post)
@@ -536,6 +629,8 @@ def run_shop_scene(
             tool_name=str(cfg.get("scene_tool_name") or "scene_run"),
             id_param=str(cfg.get("scene_id_param") or "sceneId"),
         )
+        with _scene_cooldown_lock:
+            _last_scene_exec[norm] = time.monotonic()
     except Exception as exc:
         err_msg = str(exc)
         if token:
@@ -549,17 +644,17 @@ def run_shop_scene(
             "error": err_msg[:160],
             "say": (
                 f"门店状态已切换为{target_shop_status}。{summary}"
-                f"但 Aqara {label}场景触发失败，请手动检查灯光与摄像头安防。"
+                f"但 Aqara {label}场景触发失败，请手动检查灯光与安防设备。"
             ),
         }
-        if review is not None:
-            out_err["daily_review"] = review
+        if public_review is not None:
+            out_err["daily_review"] = public_review if source == "voice" else review
         return out_err
 
     if norm == "open_shop":
         say = f"早上好，已为您启动 Aqara「{scene_name}」场景，门店已进入营业中。{summary}"
     else:
-        say = f"好的，辛苦了。已为您启动 Aqara「{scene_name}」场景，正在关闭全屋灯光并开启摄像头安防，门店已打烊。{summary}"
+        say = f"好的，辛苦了。已为您启动 Aqara「{scene_name}」场景，门店已切换为已打烊，请确认现场灯光与安防状态。{summary}"
 
     res_ok: dict[str, Any] = {
         "ok": True,
@@ -569,6 +664,6 @@ def run_shop_scene(
         "shop_status": target_shop_status,
         "say": say,
     }
-    if review is not None:
-        res_ok["daily_review"] = review
+    if public_review is not None:
+        res_ok["daily_review"] = public_review if source == "voice" else review
     return res_ok

@@ -197,3 +197,17 @@ class QuoteTests(unittest.TestCase):
                 self.assertEqual(res["guardrail_flag"], "quote_changed")
                 self.assertNotIn("499元", str(res))
                 self.assertIsNone(ctx.get_last_matched_item())
+
+            # 主机/配件防混报：只录 C200 传动箱，问 C200 电机不得误报 50 元配件价
+            st.add_catalog_item("C200 传动箱", price="50元/个")
+            acc_res = post("tools/lookup_catalog", query="C200 电机")
+            self.assertFalse(acc_res["quote_verified"])
+            self.assertNotIn("50元", str(acc_res))
+
+            # 迟到结果不得覆盖新查询卡片
+            t1 = st.add_catalog_item("门窗传感器 T1", price="129元/个")
+            old_seq, old_sid = ctx.begin_lookup()
+            new_seq, new_sid = ctx.begin_lookup()
+            self.assertTrue(ctx.set_last_matched_item(t1, seq=new_seq, session_id=new_sid))
+            self.assertFalse(ctx.set_last_matched_item(row, seq=old_seq, session_id=old_sid))
+            self.assertEqual(ctx.get_last_matched_item()["name"], "门窗传感器 T1")

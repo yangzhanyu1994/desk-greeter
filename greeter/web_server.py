@@ -975,6 +975,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           <input type="checkbox" id="aqaraEnabled">
           <span>启用 Aqara MCP 开店 / 闭店场景联动</span>
         </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:6px;">
+          <input type="checkbox" id="aqaraAllowVoice">
+          <span>允许语音口令直接触发开闭店场景（默认关闭，防访客误触发）</span>
+        </label>
         <div class="hint" id="aqaraStatusHint">状态：加载中...</div>
       </div>
       <div class="actions" style="flex-wrap:wrap;gap:8px;">
@@ -2315,6 +2319,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       apiJson('/api/aqara/status').then(function(res) {
         var st = res.aqara || {};
         if ($('aqaraEnabled')) $('aqaraEnabled').checked = !!st.enabled;
+        if ($('aqaraAllowVoice')) $('aqaraAllowVoice').checked = !!st.allow_voice_control;
         if ($('aqaraOpenScene') && st.open_scene_id) $('aqaraOpenScene').value = st.open_scene_id;
         if ($('aqaraCloseScene') && st.close_scene_id) $('aqaraCloseScene').value = st.close_scene_id;
         var parts = [];
@@ -2329,6 +2334,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       $('btnSaveAqara').addEventListener('click', function() {
         var payload = {
           enabled: !!($('aqaraEnabled') && $('aqaraEnabled').checked),
+          allow_voice_control: !!($('aqaraAllowVoice') && $('aqaraAllowVoice').checked),
           mcp_url: $('aqaraMcpUrl').value.trim(),
           token: $('aqaraMcpToken').value.trim(),
           open_scene_id: $('aqaraOpenScene').value.trim(),
@@ -2917,6 +2923,8 @@ class WebAppContext:
         self.pending_sync = False
         self._last_matched_item: Optional[Dict[str, Any]] = None
         self._last_matched_ts: float = 0.0
+        self._last_matched_session_id: Optional[int] = None
+        self._lookup_seq: int = 0
 
     def attach_image_url(self, item: Dict[str, Any]) -> Dict[str, Any]:
         """为存在 image_path 的商品字典补充 image_url。"""
@@ -2929,13 +2937,34 @@ class WebAppContext:
             out["image_url"] = ""
         return out
 
-    def set_last_matched_item(self, item: Optional[Dict[str, Any]]) -> None:
-        """线程安全地记录最近一次 lookup_catalog 命中的商品。"""
+    def begin_lookup(self) -> tuple[int, Optional[int]]:
+        """发起新一轮查价时递增序号并清空旧卡片，避免迟到结果覆盖新商品或跨访客残留。"""
         with self._lock:
+            self._lookup_seq += 1
+            self._last_matched_item = None
+            self._last_matched_ts = 0.0
+            self._last_matched_session_id = self.get_session_id_fn()
+            return self._lookup_seq, self._last_matched_session_id
+
+    def set_last_matched_item(
+        self,
+        item: Optional[Dict[str, Any]],
+        *,
+        seq: Optional[int] = None,
+        session_id: Optional[int] = None,
+    ) -> bool:
+        """线程安全地记录最近一次 lookup_catalog 命中的商品；若序号或会话已过期则丢弃。"""
+        with self._lock:
+            if seq is not None and seq != self._lookup_seq:
+                return False
+            cur_sid = self.get_session_id_fn()
+            if session_id is not None and cur_sid != session_id:
+                return False
             if not item:
                 self._last_matched_item = None
                 self._last_matched_ts = 0.0
-                return
+                self._last_matched_session_id = None
+                return True
             enriched = self.attach_image_url(item)
             now_epoch = time.time()
             self._last_matched_item = {
@@ -2949,11 +2978,16 @@ class WebAppContext:
                 "matched_at": now_epoch,
             }
             self._last_matched_ts = now_epoch
+            self._last_matched_session_id = cur_sid
+            return True
 
     def get_last_matched_item(self, max_age_sec: float = 20.0) -> Optional[Dict[str, Any]]:
-        """线程安全地读取最近命中商品；超过 max_age_sec 秒自动视为过期返回 None。"""
+        """线程安全地读取最近命中商品；超过 max_age_sec 秒或已切换会话则自动清空返回 None。"""
         with self._lock:
             if self._last_matched_item is None:
+                return None
+            if self._last_matched_session_id != self.get_session_id_fn():
+                self._last_matched_item = None
                 return None
             if max_age_sec >= 0 and (time.time() - self._last_matched_ts) > max_age_sec:
                 return None
@@ -4051,12 +4085,12 @@ def _make_handler_class(ctx: WebAppContext):
                     t0 = time.monotonic()
                     body = self._read_json()
                     query = str(body.get("query") or "").strip()
-                    ctx.set_last_matched_item(None)
+                    lookup_seq, lookup_sid = ctx.begin_lookup()
                     quote = lookup_quote(ctx.storage, query)
                     items = [ctx.attach_image_url(it) for it in quote.items]
                     if quote.item is not None:
-                        ctx.set_last_matched_item(quote.item)
-                        if callable(ctx.on_catalog_matched):
+                        updated = ctx.set_last_matched_item(quote.item, seq=lookup_seq, session_id=lookup_sid)
+                        if updated and callable(ctx.on_catalog_matched):
                             try:
                                 ctx.on_catalog_matched(quote.item)
                             except Exception:
@@ -4238,7 +4272,7 @@ def _make_handler_class(ctx: WebAppContext):
                     body = self._read_json()
                     action = str(body.get("action") or "").strip().lower()
                     cfg_path = ctx.data_dir / "aqara_mcp.json"
-                    res = aqara_mcp.run_shop_scene(ctx.storage, action, config_path=cfg_path)
+                    res = aqara_mcp.run_shop_scene(ctx.storage, action, config_path=cfg_path, source="voice")
                     flag = "ok" if res.get("ok") else str(res.get("scene_status") or "error")
                     ctx.record_trace(
                         stage="o5_tool_call",
@@ -4322,7 +4356,7 @@ def _make_handler_class(ctx: WebAppContext):
                     summary = str(body.get("summary") or "接待结束").strip()
                     # 防误挂断护栏：在真实活跃会话中，若刚查完商品不足 12 秒（完整 2-3 句介绍窗口）且摘要未体现明确道别，则拒绝提前结束
                     recent_match = ctx.get_last_matched_item(max_age_sec=12.0)
-                    farewell_words = ("再见", "拜拜", "离开", "走了", "不看", "不需要", "谢谢", "留资", "采购")
+                    farewell_words = ("再见", "拜拜", "离开", "走了", "不看", "不需要", "谢谢")
                     if (
                         ctx.is_active_fn()
                         and recent_match is not None

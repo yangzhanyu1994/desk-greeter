@@ -38,6 +38,7 @@ class TestAqaraMcp(unittest.TestCase):
         self.assertEqual(aqara_mcp.parse_scenes(json_list), [{"id": "s1", "name": "开灯"}])
 
     def test_open_and_close_shop_scene_execution_and_secret_redaction(self) -> None:
+        aqara_mcp.reset_scene_cooldown()
         calls: list[dict[str, Any]] = []
         secret = "aqara-super-secret-token-xyz"
 
@@ -53,6 +54,7 @@ class TestAqaraMcp(unittest.TestCase):
             aqara_mcp.save_aqara_config(
                 {
                     "enabled": True,
+                    "allow_voice_control": False,
                     "mcp_url": "https://example.aqara.invalid/mcp",
                     "token": secret,
                     "open_scene_id": "scn_open_1",
@@ -64,30 +66,77 @@ class TestAqaraMcp(unittest.TestCase):
             )
             status = aqara_mcp.get_public_aqara_status(cfg_path)
             self.assertTrue(status["has_token"])
+            self.assertFalse(status["allow_voice_control"])
             self.assertNotIn(secret, json.dumps(status))
 
             with storage.GreeterStorage(":memory:") as st:
                 st.add_catalog_item("网关 M200", price="499元/个")
-                res_open = aqara_mcp.run_shop_scene(st, "open_shop", config_path=cfg_path, http_post=fake_post)
+                # 默认关闭语音直控时，语音调用必须拦截
+                res_denied = aqara_mcp.run_shop_scene(st, "open_shop", config_path=cfg_path, http_post=fake_post, source="voice")
+                self.assertFalse(res_denied["ok"])
+                self.assertEqual(res_denied["scene_status"], "confirmation_required")
+                self.assertEqual(len(calls), 0)
+
+                aqara_mcp.save_aqara_config({"allow_voice_control": True}, config_path=cfg_path)
+                res_open = aqara_mcp.run_shop_scene(st, "open_shop", config_path=cfg_path, http_post=fake_post, source="voice")
                 self.assertTrue(res_open["ok"])
                 self.assertEqual(res_open["scene_status"], "executed")
                 self.assertEqual(res_open["shop_status"], "营业中")
                 self.assertEqual(st.get_setting("shop_status"), "营业中")
                 self.assertIn("门店开店灯光", res_open["say"])
 
-                res_close = aqara_mcp.run_shop_scene(st, "close_shop", config_path=cfg_path, http_post=fake_post)
+                # 冷却期内重复触发必须被拦截
+                res_dup = aqara_mcp.run_shop_scene(st, "open_shop", config_path=cfg_path, http_post=fake_post, source="voice")
+                self.assertFalse(res_dup["ok"])
+                self.assertEqual(res_dup["scene_status"], "cooldown")
+                self.assertEqual(len(calls), 1)
+
+                res_close = aqara_mcp.run_shop_scene(st, "close_shop", config_path=cfg_path, http_post=fake_post, source="voice")
                 self.assertTrue(res_close["ok"])
                 self.assertEqual(res_close["scene_status"], "executed")
                 self.assertEqual(res_close["shop_status"], "已打烊")
                 self.assertEqual(st.get_setting("shop_status"), "已打烊")
                 self.assertIn("闭店关灯与安防", res_close["say"])
-                self.assertIn("摄像头安防", res_close["say"])
+                # 语音端不得虚构“正在开启摄像头安防”，且不返回 pending_leads 明细
+                self.assertNotIn("正在关闭全屋灯光并开启摄像头安防", res_close["say"])
+                self.assertNotIn("pending_leads", res_close["daily_review"])
 
                 # 非白名单动作必须拒绝
                 res_bad = aqara_mcp.run_shop_scene(st, "unlock_door", config_path=cfg_path, http_post=fake_post)
                 self.assertFalse(res_bad["ok"])
                 self.assertEqual(res_bad["scene_status"], "rejected")
                 self.assertEqual(len(calls), 2)
+
+    def test_scene_receipt_rejects_empty_offline_and_success_false(self) -> None:
+        aqara_mcp.reset_scene_cooldown()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / "aqara_mcp.json"
+            aqara_mcp.save_aqara_config(
+                {
+                    "enabled": True,
+                    "allow_voice_control": True,
+                    "mcp_url": "https://example.aqara.invalid/mcp",
+                    "token": "tok_test_receipt",
+                    "close_scene_id": "scn_close_2",
+                },
+                config_path=cfg_path,
+            )
+            bad_payloads = [
+                {"content": []},
+                {"content": [{"type": "text", "text": "device offline"}]},
+                {"content": [{"type": "text", "text": '{"success": false}'}]},
+                {"content": [{"type": "text", "text": '{"status": "failed"}'}]},
+            ]
+            with storage.GreeterStorage(":memory:") as st:
+                for body in bad_payloads:
+                    aqara_mcp.reset_scene_cooldown()
+
+                    def fake_bad(_u: str, _b: bytes, _h: dict[str, str], _t: float, b=body) -> tuple[int, str]:
+                        return 200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": b})
+
+                    res = aqara_mcp.run_shop_scene(st, "close_shop", config_path=cfg_path, http_post=fake_bad)
+                    self.assertFalse(res["ok"], f"不应判为成功: {body}")
+                    self.assertEqual(res["scene_status"], "error")
 
     def test_unconfigured_and_error_never_claim_lights_changed(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -140,8 +189,16 @@ class TestAqaraMcp(unittest.TestCase):
 
         today = datetime.now().strftime("%Y-%m-%d")
         with storage.GreeterStorage(":memory:") as st:
-            st.add_lead(visitor_name="张三丰", contact="13812345678", intent="预约周六上门勘测", notified=False)
-            st.add_lead(visitor_name="李四", contact="13900001111", intent="已通知的采购单", notified=True)
+            # 先插入 5 条未通知，再插入 101 条已通知（验证无 100 条截断）
+            for idx in range(5):
+                st.add_lead(
+                    visitor_name="张三丰",
+                    contact="13812345678",
+                    intent=f"预约周六上门勘测 幸福小区3栋{idx}",
+                    notified=False,
+                )
+            for _ in range(101):
+                st.add_lead(visitor_name="李四", contact="13900001111", intent="已通知的采购单", notified=True)
             for q in ("网关 M200", "网关 M200", "门窗传感器 T1"):
                 st.add_model_trace(
                     stage="o5_tool_call",
@@ -164,18 +221,19 @@ class TestAqaraMcp(unittest.TestCase):
                 detail={"query": "D6V 手机壳"},
             )
             rev = aqara_mcp.build_daily_review(st, date_prefix=today)
-            self.assertEqual(rev["leads_today"], 2)
-            self.assertEqual(rev["notified_today"], 1)
-            self.assertEqual(rev["pending_leads_count"], 1)
+            self.assertEqual(rev["leads_today"], 106)
+            self.assertEqual(rev["notified_today"], 101)
+            self.assertEqual(rev["pending_leads_count"], 5)
             self.assertEqual(rev["hot_queries"][0], {"name": "网关 M200", "count": 2})
             self.assertEqual(rev["missing_queries"][0], {"query": "D6V 手机壳", "count": 1})
-            # 严禁泄露完整姓名或手机号
+            # 严禁泄露完整姓名、手机号或住址
             text = json.dumps(rev, ensure_ascii=False)
             self.assertNotIn("张三丰", text)
             self.assertNotIn("13812345678", text)
+            self.assertNotIn("幸福小区", text)
             self.assertIn("138****5678", text)
             self.assertIn("D6V 手机壳", rev["speech"])
-            self.assertIn("1 条尚未通知跟进", rev["speech"])
+            self.assertIn("5 条尚未通知跟进", rev["speech"])
 
 
 if __name__ == "__main__":

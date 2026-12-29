@@ -774,7 +774,7 @@ class DeskGreeterApp:
                 if self._cam is None:
                     try:
                         self._open_hardware()
-                        cam_fail_count = 0
+                        # 仅在真正读到有效帧后才清零 cam_fail_count，避免重开成功但取帧失败时永远停在 1/5
                     except Exception as exc:
                         cam_fail_count += 1
                         self._log(f"打开摄像头失败 ({cam_fail_count}/{max_cam_failures}): {exc}")

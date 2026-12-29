@@ -89,6 +89,25 @@ def model_matches(query: str, item: Item) -> bool:
     )
 
 
+_ACCESSORY_WORDS = (
+    "传动箱", "防水片", "底盒", "支架", "转接头", "电源适配器", "适配器", "电池盒", "装饰框", "配件", "安装板", "导轨", "延长线", "连接线", "感应线",
+)
+_HOST_CATEGORY_WORDS = (
+    "电机", "主机", "门锁", "网关", "传感器", "开关", "插座", "旋钮", "射灯", "吸顶灯", "筒灯", "窗帘", "摄像头", "音箱", "语音伴侣",
+)
+
+
+def _is_accessory_mismatch(query: str, item: Item) -> bool:
+    """阻止把只命中传动箱/支架等配件的记录误报成主机或整机价格。"""
+    q_norm = norm(query)
+    if any(w in q_norm for w in _ACCESSORY_WORDS):
+        return False
+    name_norm = norm(item.get("name"))
+    has_accessory_name = any(w in name_norm for w in _ACCESSORY_WORDS)
+    asks_host_category = any(w in q_norm for w in _HOST_CATEGORY_WORDS)
+    return has_accessory_name and (asks_host_category or any(w not in name_norm for w in _HOST_CATEGORY_WORDS if w in q_norm))
+
+
 def is_unpriced(item: Item) -> bool:
     return not bool(_PRICE.fullmatch(norm(item.get("price"))))
 
@@ -174,6 +193,8 @@ def verify_quote(storage: Any, query: str, candidates: list[Item], *, visual: bo
             return blocked("quote_changed")
     if is_unpriced(current):
         return blocked("fallback_unpriced", [current])
+    if _is_accessory_mismatch(query, current):
+        return blocked("fallback_not_found")
     name, price = current["name"], current["price"].strip()
     stock = current["stock_status"]
     speech = f"「{name}」店内标价{price}，目前{stock}。"

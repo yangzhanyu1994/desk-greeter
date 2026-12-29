@@ -829,6 +829,16 @@ class GreeterStorage:
             ).fetchall()
             return [_row_to_lead_dict(r) for r in rows]
 
+    def list_leads_by_date(self, date_str: str) -> list[dict[str, Any]]:
+        """按营业日全量返回当日留资记录（无 100 条截断，供晚间留资盘点使用）。"""
+        prefix = f"{str(date_str or '').strip()}%"
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM leads WHERE created_at LIKE ? ORDER BY id DESC",
+                (prefix,),
+            ).fetchall()
+            return [_row_to_lead_dict(r) for r in rows]
+
     def delete_lead(self, lead_id: int) -> bool:
         """删除指定 ID 的留资记录。"""
         with self._lock:
