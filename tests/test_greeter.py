@@ -414,8 +414,9 @@ class TestO5ConfigGen(unittest.TestCase):
         self.assertTrue(cfg["foreground"]["autoStartSession"])
         self.assertEqual(cfg["foreground"]["voice"], "builtin:zh-female-bright")
         self.assertEqual(cfg["audio"]["outputVolume"], 85)
-        self.assertEqual(cfg["audio"]["gateTailMs"], 550)
-        self.assertEqual(cfg["audio"]["micDuckWhilePlaying"], 0.22)
+        self.assertEqual(cfg["audio"]["gateTailMs"], 700)
+        self.assertEqual(cfg["audio"]["micDuckWhilePlaying"], 0.08)
+        self.assertIs(cfg["audio"]["nearAgc"], False)
 
         prompt = cfg["foreground"]["taskPrompt"]
         self.assertIn("lookup_catalog", prompt)

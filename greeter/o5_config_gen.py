@@ -405,17 +405,18 @@ def build_o5_config(
         cfg_settings.get("output_volume", audio.get("outputVolume", DEFAULT_OUTPUT_VOLUME))
     )
     audio["outputVolume"] = out_vol
-    # 高外放音量（>=30）下兼顾抑制回声自打断与保留真人主动打断换品灵敏度
+    # 一体机防自打断保护：关闭 nearAgc（避免播报期把被衰减的回声再度放大），并按外放音量收紧门控
     audio["micGateWhilePlaying"] = True
     audio["residualEchoGuard"] = True
-    if out_vol >= 30:
-        audio["gateTailMs"] = 550
-        audio["micDuckWhilePlaying"] = 0.22
-        if int(audio.get("inputVolume") or 85) > 70:
-            audio["inputVolume"] = 70
+    audio["nearAgc"] = False
+    if out_vol >= 20:
+        audio["gateTailMs"] = 700
+        audio["micDuckWhilePlaying"] = 0.08
+        if int(audio.get("inputVolume") or 85) > 65:
+            audio["inputVolume"] = 65
     else:
-        audio["gateTailMs"] = 450
-        audio["micDuckWhilePlaying"] = 0.30
+        audio["gateTailMs"] = 500
+        audio["micDuckWhilePlaying"] = 0.18
     merged["audio"] = audio
 
     video = merged.get("video")

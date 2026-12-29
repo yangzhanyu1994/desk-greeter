@@ -3040,6 +3040,8 @@ class WebAppContext:
         self._last_matched_ts: float = 0.0
         self._last_matched_session_id: Optional[int] = None
         self._matched_revision = None
+        self._last_owner_reply_ts: float = 0.0
+        self._last_owner_reply_sid: Optional[int] = None
         self._lookup_seq: int = 0
 
     def attach_image_url(self, item: Dict[str, Any]) -> Dict[str, Any]:
@@ -3405,6 +3407,10 @@ class WebAppContext:
             return {"owner_reply_status": "cancelled"}
         if result.get("owner_reply_status") == "received" and self.owner_relay.view()[1] != result.get("owner_reply"):
             return {"owner_reply_status": "cancelled"}
+        if result.get("owner_reply_status") == "received":
+            with self._lock:
+                self._last_owner_reply_ts = time.time()
+                self._last_owner_reply_sid = sid
         return result
 
     def _dispatch_notify(
@@ -4695,10 +4701,28 @@ def _make_handler_class(ctx: WebAppContext):
                         ctx.get_last_matched_item(max_age_sec=25.0) is not None
                         and not any(w in summary for w in summary_farewell_hints)
                     )
-                    if ctx.is_active_fn() and (not _explicit_farewell(farewell) or recent_lookup_no_leave):
+                    with ctx._lock:
+                        recent_owner_reply = (
+                            ctx._last_owner_reply_ts > 0
+                            and ctx._last_owner_reply_sid == ctx.get_session_id_fn()
+                            and (time.time() - ctx._last_owner_reply_ts) < 10.0
+                        )
+                    recent_reply_no_leave = recent_owner_reply and not any(
+                        w in summary for w in summary_farewell_hints
+                    )
+                    if ctx.is_active_fn() and (
+                        not _explicit_farewell(farewell) or recent_lookup_no_leave or recent_reply_no_leave
+                    ):
                         waiting = ctx.owner_relay.view()[0]
-                        guidance = ("仍在等待店长回话，请保留接待。" if waiting else
-                                    "顾客尚未明确道别，请继续接待并等待回应。")
+                        guidance = (
+                            "仍在等待店长回话，请保留接待。"
+                            if waiting
+                            else (
+                                "刚刚收到店长回话，请先把店长回复完整播报给顾客，不要立刻结束会话。"
+                                if recent_reply_no_leave
+                                else "顾客尚未明确道别，请继续接待并等待回应。"
+                            )
+                        )
                         ctx.record_trace(
                             stage="o5_tool_call",
                             model_name="MiniCPM-o-5.0",
