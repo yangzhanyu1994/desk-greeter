@@ -4319,8 +4319,8 @@ def _make_handler_class(ctx: WebAppContext):
                     t0 = time.monotonic()
                     body = self._read_json()
                     summary = str(body.get("summary") or "接待结束").strip()
-                    # 防误挂断护栏：在真实活跃会话中，若刚查完商品不足 5 秒且摘要未体现明确道别，则拒绝提前结束
-                    recent_match = ctx.get_last_matched_item(max_age_sec=5.0)
+                    # 防误挂断护栏：在真实活跃会话中，若刚查完商品不足 12 秒（完整 2-3 句介绍窗口）且摘要未体现明确道别，则拒绝提前结束
+                    recent_match = ctx.get_last_matched_item(max_age_sec=12.0)
                     farewell_words = ("再见", "拜拜", "离开", "走了", "不看", "不需要", "谢谢", "留资", "采购")
                     if (
                         ctx.is_active_fn()
@@ -4333,7 +4333,7 @@ def _make_handler_class(ctx: WebAppContext):
                             deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
                             tool_name="end_session",
                             input_summary=f"summary={summary[:50]}",
-                            decision_summary="防误挂断护栏拦截：刚完成商品查询不足 5s 且顾客未明确道别，要求继续讲解",
+                            decision_summary="防误挂断护栏拦截：刚完成商品查询不足 12s 且顾客未明确道别，要求继续完整讲解",
                             guardrail_flag="guard_blocked",
                             latency_ms=(time.monotonic() - t0) * 1000.0,
                         )

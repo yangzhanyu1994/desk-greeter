@@ -414,11 +414,15 @@ class TestO5ConfigGen(unittest.TestCase):
         self.assertTrue(cfg["foreground"]["autoStartSession"])
         self.assertEqual(cfg["foreground"]["voice"], "builtin:zh-female-bright")
         self.assertEqual(cfg["audio"]["outputVolume"], 85)
+        self.assertEqual(cfg["audio"]["gateTailMs"], 550)
+        self.assertEqual(cfg["audio"]["micDuckWhilePlaying"], 0.22)
 
         prompt = cfg["foreground"]["taskPrompt"]
         self.assertIn("lookup_catalog", prompt)
         self.assertIn("禁止胡报价", prompt)
         self.assertIn("严禁猜测", prompt)
+        self.assertIn("2 到 3 句", prompt)
+        self.assertIn("立刻停止介绍旧商品", prompt)
 
         tools = cfg["tools"]["custom"]["http"]
         self.assertEqual(len(tools), 6)
