@@ -2895,7 +2895,21 @@ def lookup_quote(storage: Any, query: str) -> quotes.Quote:
     if not quotes.models(q) and (not rows or len(q.split()) > 1):
         speech = _search_catalog_from_speech(storage, q)
         rows = list({r["id"]: r for r in speech + rows}.values())
-    return quotes.verify_quote(storage, q, rows)
+    quote = quotes.verify_quote(storage, q, rows)
+    # 实时视频 OCR 易把中文小字读偏（如“阿关 M200 智能家庭控制中枢”），但大号型号准确：
+    # 仅当该型号全库唯一存在且无任何品类/配件/规格冲突时，才按唯一型号安全回退核价。
+    if quote.flag == "fallback_not_found":
+        codes = quotes.models(q)
+        if len(codes) == 1:
+            code = next(iter(codes))
+            by_code = storage.search_catalog(code, limit=5)
+            if (
+                len(by_code) == 1
+                and not quotes.has_category_or_spec_conflict(q, by_code[0])
+                and not quotes.accessory_mismatch(q, by_code[0])
+            ):
+                return quotes.verify_quote(storage, code, by_code)
+    return quote
 
 
 def _review_visual(storage: Any, rec: Dict[str, Any], message: str, rows: List[Dict[str, Any]]) -> quotes.Quote:

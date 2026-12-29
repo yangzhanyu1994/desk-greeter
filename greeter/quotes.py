@@ -109,6 +109,22 @@ def _parts(text: str) -> set[str]:
     return {w for w in _ACCESSORY_WORDS if w in title}
 
 
+_SPEC_WORDS = (
+    "零火", "单火", "贴墙", "单键", "双键", "三键", "四键", "六键", "黑色", "白色", "灰色", "银色", "金色", "pro", "plus", "max", "mini", "ultra",
+)
+
+
+def has_category_or_spec_conflict(query: str, item: Item) -> bool:
+    """检查查询是否包含与候选商品正名冲突的明确品类、配件或规格词（禁止从别名补品类）。"""
+    q_norm = norm(query)
+    name = norm(item.get("name"))
+    hay = name if terms(name) else (name + " " + norm(item.get("aliases")))
+    for word in _HOST_CATEGORY_WORDS + _ACCESSORY_WORDS + _SPEC_WORDS:
+        if word in q_norm and word not in hay:
+            return True
+    return False
+
+
 def accessory_mismatch(query: str, item: Item) -> bool:
     """只有明确问到相应配件，才能把它的价格交给顾客。类别也可标明配件身份。"""
     asked = _parts(query)

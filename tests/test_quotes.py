@@ -276,7 +276,15 @@ class QuoteTests(unittest.TestCase):
             self.assertIn("网关 M200", multi["quote_text"])
             self.assertIn("智能隐形窗帘电机C200", multi["quote_text"])
 
-            # 包装盒带宣传副标题（如“智能家居控制中枢”）仍可精准核价，不误杀唯一型号
+            # 包装盒带宣传副标题或 OCR 小字错别字（如“阿关 M200 智能家庭控制中枢”）仍可按唯一型号精准核价
             box_res = post("tools/lookup_catalog", query="网关 M200 智能家居控制中枢", from_vision=True)
             self.assertTrue(box_res["quote_verified"])
             self.assertIn("399元/个", box_res["quote_text"])
+
+            ocr_typo = post("tools/lookup_catalog", query="阿关 M200 智能家庭控制中枢", from_vision=True)
+            self.assertTrue(ocr_typo["quote_verified"])
+            self.assertIn("399元/个", ocr_typo["quote_text"])
+
+            # 存在明确品类冲突时严禁借唯一型号回退（如拿“墙壁开关 M200”套“网关 M200”）
+            conflict_res = post("tools/lookup_catalog", query="墙壁开关 M200", from_vision=True)
+            self.assertFalse(conflict_res["quote_verified"])
