@@ -827,8 +827,10 @@ def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
     label, target_shop_status = _ACTION_LABELS[norm]
     cfg = load_aqara_config(config_path)
 
-    # 触屏点击「开始营业/闭店打烊」强制要求设置并核验店长口令；纯语音通道须先开启 allow_voice_control
-    if source == "touch_passphrase":
+    # 触屏二次点击确认直接放行（无需语音口令）；touch_passphrase 保留兼容旧口令单测
+    if source == "touch_confirmed":
+        pass
+    elif source == "touch_passphrase":
         expected_phrase = _normalize_passphrase(str(cfg.get("voice_passphrase") or ""))
         if not expected_phrase:
             return {

@@ -28,7 +28,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from greeter import o5_config_gen, ocr_importer, presets
+from greeter import aqara_mcp, o5_config_gen, ocr_importer, presets
 from greeter.board_ui import BoardUI, BoardViewState, has_maix, hit_test
 from greeter.guard_logic import GuardConfig, GuardState, GuardStateMachine, compute_box_ratio
 from greeter.notifier import Notifier
@@ -320,6 +320,11 @@ class DeskGreeterApp:
         self._auto_wake_enabled: bool = _parse_bool(settings.get("auto_wake_enabled"), True)
         self._last_active_tick_ui: float = 0.0
         self._last_active_matched_key: str = ""
+        self._shop_confirm_action: str = ""
+        self._shop_confirm_until: float = 0.0
+        self._shop_notice_text: str = ""
+        self._shop_notice_until: float = 0.0
+        self._shop_exec_busy: bool = False
         self._escaped_launcher: bool = False
         self._cam: Any = None
         self._detector: Any = None
@@ -544,12 +549,18 @@ class DeskGreeterApp:
         if callable(getter):
             matched = getter(max_age_sec=60.0)
         waiting, notice = self.web_context.owner_relay.view()
+        now_mono = time.monotonic()
+        confirm_action = self._shop_confirm_action if now_mono < self._shop_confirm_until else ""
+        if not confirm_action:
+            self._shop_confirm_action = ""
+        if not notice and now_mono < self._shop_notice_until and self._shop_notice_text:
+            notice = self._shop_notice_text
         if notice:
             matched = None
-        now_mono = time.monotonic()
         return BoardViewState(
             notice_text=notice,
             waiting_owner=waiting,
+            shop_mode_confirm=confirm_action,
             shop_name=settings.get("shop_name") or "Aqara智能家居门店",
             status_badge=settings.get("shop_status") or settings.get("status_label") or "AI 接待员在线",
             welcome_text=settings.get("welcome_msg") or settings.get("welcome_message") or "走近或点击下方按钮，开始语音咨询。",
@@ -875,28 +886,62 @@ class DeskGreeterApp:
                             was_pressed = True
                             self._run_o5_session("touch_button", settings)
                             continue
-                        if action == "shop_mode" and self.guard.request_manual_trigger("shop_mode_button", now):
+                        if action == "shop_mode" and self.guard.state == GuardState.STANDBY:
                             was_pressed = True
-                            # 现读数据库最新营业状态，确保切成营业中后再次点击必触发闭店模式
+                            if self._shop_exec_busy:
+                                continue
                             settings = _read_settings(self.storage)
                             cur_status = str(settings.get("shop_status") or settings.get("status_label") or "")
                             is_closed = "打烊" in cur_status
                             target_action = "open_shop" if is_closed else "close_shop"
-                            prompt_wav = (
-                                "请说店长口令，核验后开启营业模式"
-                                if is_closed
-                                else "请说店长口令，核验后开启闭店模式"
-                            )
-                            self._log(f"用户点击屏幕营业/打烊按钮，请求口令核验: cur={cur_status} target={target_action}")
-                            self._run_o5_session(
-                                "shop_mode_button",
-                                settings,
-                                welcome_override=prompt_wav,
-                                pending_shop_action=target_action,
-                            )
-                            settings = _read_settings(self.storage)
-                            self._ui.show(self._disp, self._build_view_state(settings))
-                            last_ui_refresh = time.monotonic()
+                            label = "营业模式" if target_action == "open_shop" else "闭店模式"
+                            if self._shop_confirm_action == target_action and now < self._shop_confirm_until:
+                                # 第二次点击确认：直接执行 Aqara 门店场景，不拉起 O5、不需口令
+                                self._shop_confirm_action = ""
+                                self._shop_confirm_until = 0.0
+                                self._shop_exec_busy = True
+                                self._shop_notice_text = f"正在执行{label}..."
+                                self._shop_notice_until = time.monotonic() + 10.0
+                                self._ui.show(self._disp, self._build_view_state(settings))
+                                t0 = time.monotonic()
+                                try:
+                                    res = aqara_mcp.run_shop_scene(
+                                        self.storage,
+                                        target_action,
+                                        config_path=self.data_dir / "aqara_mcp.json",
+                                        source="touch_confirmed",
+                                    )
+                                    self.web_context.record_trace(
+                                        stage="touch_shop_mode",
+                                        model_name="Aqara-MCP",
+                                        deployment="松果触屏二次确认 -> Aqara MCP",
+                                        tool_name="run_shop_scene",
+                                        input_summary=f"action={target_action}",
+                                        decision_summary=str(res.get("say") or "")[:200],
+                                        guardrail_flag="ok" if res.get("ok") else str(res.get("scene_status") or "error"),
+                                        latency_ms=(time.monotonic() - t0) * 1000.0,
+                                    )
+                                    self._log(f"触屏二次确认执行 {target_action}: ok={res.get('ok')} status={res.get('scene_status')}")
+                                    self._shop_notice_text = (
+                                        f"已切换为{'营业中' if target_action == 'open_shop' else '已打烊'}"
+                                        if res.get("ok")
+                                        else str(res.get("say") or f"{label}执行失败")[:40]
+                                    )
+                                    self._shop_notice_until = time.monotonic() + 5.0
+                                finally:
+                                    self._shop_exec_busy = False
+                                settings = _read_settings(self.storage)
+                                self._ui.show(self._disp, self._build_view_state(settings))
+                                last_ui_refresh = time.monotonic()
+                            else:
+                                # 第一次点击：进入 8 秒二次确认态
+                                self._shop_confirm_action = target_action
+                                self._shop_confirm_until = now + 8.0
+                                self._shop_notice_text = f"请在 8 秒内再次点击右侧按钮确认{label}"
+                                self._shop_notice_until = now + 8.0
+                                self._log(f"触屏首次点击营业/打烊按钮，等待 8s 二次确认: target={target_action}")
+                                self._ui.show(self._disp, self._build_view_state(settings))
+                                last_ui_refresh = now
                             continue
                     was_pressed = bool(pressed)
 

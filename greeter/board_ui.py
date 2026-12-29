@@ -84,6 +84,7 @@ class BoardViewState:
     mode: str = "STANDBY"
     notice_text: str = ""
     waiting_owner: bool = False
+    shop_mode_confirm: str = ""  # "" | "open_shop" | "close_shop"
     qr_path: str = DEFAULT_QR_PATH
     matched_item_name: str = ""
     matched_item_price: str = ""
@@ -570,9 +571,13 @@ class BoardUI:
                 canvas.draw_string(cx1 + 20, cy1 + 214, mode_label, color=gold_bright if not is_closed else muted, scale=0.98)
                 self._draw_line_safe(canvas, cx1 + 20, cy1 + 266, cx1 + cw - 20, cy1 + 266, color=line_dim, thickness=1)
 
-            # 右侧卡片底部「营业 / 打烊」触屏按钮（不展示客用 Wi-Fi，点击后核验店长口令执行）
+            # 右侧卡片底部「营业 / 打烊」触屏按钮（8 秒内二次点击确认直接执行，不走语音口令）
             if upper_mode == "STANDBY":
-                if is_closed:
+                if view.shop_mode_confirm in ("open_shop", "close_shop"):
+                    confirm_text = "再点确认营业" if view.shop_mode_confirm == "open_shop" else "再点确认闭店"
+                    canvas.draw_rect(sx1, sy1, sx2 - sx1, sy2 - sy1, color=gold_bright, thickness=-1)
+                    canvas.draw_string(sx1 + 26, sy1 + 12, confirm_text, color=dark_text, scale=0.84)
+                elif is_closed:
                     canvas.draw_rect(sx1, sy1, sx2 - sx1, sy2 - sy1, color=gold, thickness=-1)
                     canvas.draw_string(sx1 + 36, sy1 + 12, mode_btn_text, color=dark_text, scale=0.84)
                 else:
