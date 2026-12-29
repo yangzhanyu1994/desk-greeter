@@ -1512,8 +1512,11 @@ class TestBoardAndBusyLock(unittest.TestCase):
                     data = json.dumps(payload).encode("utf-8") if payload is not None else None
                     headers = {"Content-Type": "application/json"} if data is not None else {}
                     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-                    with urllib.request.urlopen(req, timeout=5) as resp:
-                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8"))
+                    except urllib.error.HTTPError as exc:
+                        return exc.code, json.loads(exc.read().decode("utf-8"))
 
                 try:
                     # 1. 型号硬约束命中
@@ -1537,13 +1540,29 @@ class TestBoardAndBusyLock(unittest.TestCase):
                         method="POST",
                         payload={
                             "visitor_name": "陈大明",
-                            "contact": "13812345678",
+                            "contact": "13688425678",
                             "intent": "咨询全屋定制方案",
                             "urgency": "high",
                         },
                     )
                     self.assertEqual(code4, 200)
                     self.assertTrue(res4["notified"])
+
+                    # 4b. 大模型常见占位假号必须硬拦截（不落库、不拨号）
+                    for fake_num in ("13812345678", "13800138000", "13888888888"):
+                        code_fake, res_fake = _req_json(
+                            f"{base}/api/tools/save_lead",
+                            method="POST",
+                            payload={
+                                "visitor_name": "张先生",
+                                "contact": fake_num,
+                                "intent": "购买C200电机",
+                            },
+                        )
+                        self.assertEqual(code_fake, 400)
+                        self.assertFalse(res_fake["ok"])
+                        self.assertEqual(res_fake["guardrail_flag"], "guard_blocked")
+                    self.assertEqual(len(st.list_recent_leads(limit=20)), 1)
 
                     # 5. 查询实时追踪接口与脱敏断言
                     code5, tr_res = _req_json(f"{base}/api/traces?limit=20")
@@ -1570,12 +1589,12 @@ class TestBoardAndBusyLock(unittest.TestCase):
                     )
                     with urllib.request.urlopen(f"{base}/api/traces/export.json", timeout=5) as resp:
                         raw_json = resp.read().decode("utf-8")
-                    self.assertNotIn("13812345678", raw_json)
+                    self.assertNotIn("13688425678", raw_json)
                     self.assertNotIn("陈大明", raw_json)
                     self.assertNotIn("<token:", raw_json)
                     self.assertNotIn("7845", raw_json)
                     self.assertIn("<redacted>", raw_json)
-                    self.assertIn("138****5678", raw_json)
+                    self.assertIn("136****5678", raw_json)
                     self.assertIn("MiniCPM-o-5.0", raw_json)
                     self.assertIn("YOLO11n", raw_json)
                     self.assertIn("VoxCPM2", raw_json)
@@ -1585,7 +1604,7 @@ class TestBoardAndBusyLock(unittest.TestCase):
 
                     with urllib.request.urlopen(f"{base}/api/traces/export.md", timeout=5) as resp:
                         raw_md = resp.read().decode("utf-8")
-                    self.assertNotIn("13812345678", raw_md)
+                    self.assertNotIn("13688425678", raw_md)
                     self.assertNotIn("陈大明", raw_md)
                     self.assertNotIn("<token:", raw_md)
                     self.assertIn("本次导出实际覆盖模型", raw_md)

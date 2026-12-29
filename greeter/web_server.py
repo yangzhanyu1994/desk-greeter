@@ -2922,6 +2922,53 @@ def _explicit_farewell(text: str) -> bool:
     ))
 
 
+_PLACEHOLDER_PHONES = frozenset(
+    {
+        "13800138000",
+        "13812345678",
+        "13912345678",
+        "13900139000",
+        "13012345678",
+        "13112345678",
+        "13312345678",
+        "13512345678",
+        "13612345678",
+        "13712345678",
+        "15812345678",
+        "18812345678",
+        "12345678901",
+        "12345678900",
+        "13800000000",
+        "13900000000",
+        "13888888888",
+        "13999999999",
+        "18888888888",
+    }
+)
+_PLACEHOLDER_CONTACT_RE = re.compile(
+    r"(?:未提供|暂无|未知|示例|样例|假号|测试号|placeholder|unknown|none|null|\*{3,}|x{3,})",
+    re.IGNORECASE,
+)
+
+
+def _is_placeholder_contact(contact: str) -> bool:
+    """识别并拦截大模型自行编造的经典占位手机号或占位文本，避免假资料落库与乱拨电话。"""
+    raw = str(contact or "").strip()
+    if not raw:
+        return False
+    if _PLACEHOLDER_CONTACT_RE.search(raw):
+        return True
+    digits = re.sub(r"[\s()-]", "", raw)
+    digits = re.sub(r"^(?:\+?86|0086)(?=1\d{10}$)", "", digits)
+    if digits in _PLACEHOLDER_PHONES:
+        return True
+    if re.fullmatch(r"1\d{10}", digits):
+        tail8 = digits[3:]
+        if tail8 in ("12345678", "87654321", "01234567", "98765432") or len(set(tail8)) == 1:
+            return True
+    return False
+
+
 def _is_loopback_client(client_address: Any) -> bool:
     """判断请求来源是否为本机回环地址。"""
     if not client_address:
@@ -4260,6 +4307,28 @@ def _make_handler_class(ctx: WebAppContext):
                     urgency = str(body.get("urgency") or "normal").strip() or "normal"
                     if not contact and not visitor_name:
                         raise ValueError("visitor_name 与 contact 至少需要填写一项")
+                    if _is_placeholder_contact(contact):
+                        elapsed_ms = (time.monotonic() - t0) * 1000.0
+                        ctx.record_trace(
+                            stage="o5_tool_call",
+                            model_name="MiniCPM-o-5.0",
+                            deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                            tool_name="save_lead",
+                            input_summary=f"visitor={storage_mod.mask_visitor_name(visitor_name or '未留名')}, contact={storage_mod.mask_contact(contact)}",
+                            decision_summary="占位假号硬拦截：拒绝入库与外呼，要求向顾客核实亲口提供的真实联系方式",
+                            guardrail_flag="guard_blocked",
+                            latency_ms=elapsed_ms,
+                        )
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {
+                                "ok": False,
+                                "guardrail_flag": "guard_blocked",
+                                "notified": False,
+                                "error": "检测到疑似占位或虚构联系方式，已拒绝登记和拨号。请先请顾客亲口提供真实称呼与手机号或微信号，严禁自行编造。",
+                            },
+                        )
+                        return
                     if not intent:
                         intent = "到店咨询"
 
