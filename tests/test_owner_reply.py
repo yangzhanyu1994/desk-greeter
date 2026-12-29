@@ -27,7 +27,7 @@ def live(*lines, **patch):
 
 def completed(*lines, **patch):
     return {"id": CALL, "number": NUMBER, "direction": "outgoing",
-            "takeover": False, "transcript": list(lines), **patch}
+            "takeover": False, "ended_at": 500, "transcript": list(lines), **patch}
 
 
 class FakeClock:
@@ -125,6 +125,42 @@ class RelayTests(unittest.TestCase):
             return {"history": [completed(USER)]}
         self.assertEqual(self.relay.finish(self.ticket, read)["owner_reply_status"], "timeout")
         self.assertNotIn(REPLY, self.relay.view()[1])
+
+    def test_unchanged_live_words_alone_never_authorize_delivery(self):
+        result = self.relay.finish(self.ticket, lambda *_: live(USER))
+        self.assertEqual(result["owner_reply_status"], "timeout")
+        self.assertNotIn(REPLY, str(result))
+        self.assertNotIn(REPLY, self.relay.view()[1])
+
+    def test_live_call_with_same_id_beats_inconsistent_history(self):
+        def snapshots(*args):
+            if self.clock() < 204:
+                return live(USER, history=[completed(USER)])
+            return {"history": [completed(USER, dict(USER, text="不对，别说了"))]}
+        self.assertEqual(self.relay.finish(self.ticket, snapshots)["owner_reply_status"], "withheld")
+        self.assertNotIn(REPLY, self.relay.view()[1])
+
+    def test_wait_for_final_record_after_disconnection(self):
+        calls = []
+        def snapshots(method, args, deadline):
+            calls.append(method)
+            if method == "call_status":
+                return live(USER, phase="disconnected", history=[completed(USER, ended_at=0)])
+            if self.clock() < 204:
+                return {"summaries": [completed(USER, ended_at=None), completed(USER, id="other")]}
+            return {"summaries": [completed(dict(USER, text="告诉客户，下午四点可以上门。"))]}
+        result = self.relay.finish(self.ticket, snapshots)
+        self.assertEqual(result["owner_reply"], "下午四点可以上门")
+        self.assertEqual(calls.count("call_summaries"), 3)
+
+    def test_visitor_leaves_while_owner_still_has_floor(self):
+        def read(*args):
+            if self.clock() >= 204:
+                self.sid = 2
+                return {"history": [completed(USER)]}
+            return live(USER)
+        self.assertEqual(self.relay.finish(self.ticket, read), {"owner_reply_status": "cancelled"})
+        self.assertEqual(self.relay.view(), (False, ""))
 
     def test_idle_keepalive_respects_exit_and_hard_limit(self):
         cfg = supervisor.O5SupervisorConfig(idle_timeout=5, max_duration=20)
@@ -231,7 +267,8 @@ class CallHTTPTests(unittest.TestCase):
             return json.load(response)
 
     def test_live_reply_waits_for_final_and_survives_token_refresh(self):
-        drafts = iter([live(BOT, dict(USER, at=None)), live(BOT, USER), live(BOT, USER)])
+        drafts = iter([live(BOT, dict(USER, at=None)), live(BOT, USER), live(BOT, USER),
+                       {"history": [completed(BOT, USER)]}])
         self.status = lambda: next(drafts)
         result = self.post()
         self.assertTrue(result["notified"])
@@ -244,7 +281,7 @@ class CallHTTPTests(unittest.TestCase):
         self.assertEqual(self.calls[0][0], "call_dial")
         self.assertIn("告诉客户", self.calls[0][1]["opening"])
         self.assertEqual(sum(n == "call_dial" for n, args in self.calls), 1)
-        self.assertEqual(sum(n == "call_status" for n, args in self.calls), 4)
+        self.assertEqual(sum(n == "call_status" for n, args in self.calls), 5)
         self.assertTrue(self.st.list_recent_leads()[0]["notified"])
         self.clock.sleep(20)
         self.assertEqual(self.ctx.owner_relay.view(), (False, ""))
@@ -255,6 +292,33 @@ class CallHTTPTests(unittest.TestCase):
         result = self.post("notify_owner", reason="问上门时间", urgency="normal")
         self.assertEqual(result["owner_reply"], REPLY)
         self.assertEqual(self.calls[-1], ("call_summaries", {"unread_only":False, "limit":5}))
+
+    def _late_change(self, final_words):
+        start = self.clock()
+        correction = dict(USER, text=final_words, at=104)
+        def status():
+            elapsed = self.clock() - start
+            if elapsed < 3:
+                return live(BOT, USER)
+            if elapsed < 5:
+                return live(BOT, USER, correction)
+            return {"history": [completed(BOT, USER, correction)]}
+        self.status = status
+        result = self.post()
+        self.assertNotIn(REPLY, str(result))
+        self.assertNotIn(REPLY, self.ctx.owner_relay.view()[1])
+        self.assertEqual(sum(n == "call_dial" for n, args in self.calls), 1)
+        return result
+
+    def test_owner_changes_time_after_three_seconds(self):
+        result = self._late_change("告诉客户，下午四点可以上门。")
+        self.assertEqual(result["say"], "店长回复，下午四点可以上门。")
+        self.assertEqual(self.ctx.owner_relay.view(), (False, "下午四点可以上门"))
+
+    def test_owner_retracts_after_three_seconds(self):
+        result = self._late_change("不对，先别告诉他。")
+        self.assertEqual(result["owner_reply_status"], "withheld")
+        self.assertNotIn("owner_reply", result)
 
     def test_unanswered_or_bot_only_does_not_invent_reply(self):
         self.status = lambda: {"history":[completed(BOT)]}
