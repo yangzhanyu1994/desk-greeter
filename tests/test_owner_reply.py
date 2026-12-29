@@ -80,6 +80,33 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(owner_reply.extract_reply([USER, BOT, corrected, dict(USER, text="好的。")],
                                                    live=False)[1], "明天上午十点上门")
 
+    def test_timeout_and_missing_end_time_do_not_promise(self):
+        # 60 秒等待上限（1 分钟），超期返回“暂未得到店长回复”并自动恢复接待态
+        self.assertEqual(owner_reply.WAIT_SECONDS, 60)
+        events: list[bool] = []
+        relay = owner_reply.OwnerRelay(
+            lambda: self.sid,
+            clock=self.clock,
+            sleep=self.clock.sleep,
+            on_mic_mute=events.append,
+            unmute_delay_sec=0.0,
+        )
+        t1 = relay.begin(1)
+        assert t1 is not None
+        t1.call_id, t1.target = CALL, NUMBER
+        self.assertEqual(events, [True])
+        self.assertEqual(relay.view()[0], True)
+        res = relay.finish(t1, lambda tool, args, deadline: live(USER))
+        self.assertEqual(res["owner_reply_status"], "timeout")
+        self.assertIn("暂未得到店长回复", res["say"])
+        self.assertEqual(events, [True, False])
+
+        # 异常 abort / cancel 必须立刻恢复麦克风
+        t2 = relay.begin(1)
+        assert t2 is not None
+        relay.abort(t2)
+        self.assertEqual(events, [True, False, True, False])
+
     def test_history_wrong_id_target_direction_and_takeover(self):
         rows = [completed(USER, id="unrelated"), completed(USER, number="13900000000"),
                 completed(USER, direction="incoming"), completed(USER, takeover=True)]

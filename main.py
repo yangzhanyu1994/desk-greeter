@@ -365,8 +365,26 @@ class DeskGreeterApp:
             get_session_id_fn=lambda: self._active_session_id,
             data_dir=self.data_dir,
         )
+        self.web_context.owner_relay.on_mic_mute = self._set_mic_mute
         self.web_server = None
         self.busy_lock = BusyLock(args.busy_lock)
+
+    def _set_mic_mute(self, muted: bool) -> None:
+        """通过板端 ALSA 硬件开关 ADC MUTE 暂停/恢复麦克风收音（等待店长及播报回话期间防打断）。"""
+        if not shutil.which("amixer"):
+            return
+        val = "on" if muted else "off"
+        try:
+            subprocess.run(
+                ["amixer", "-q", "cset", "name=ADC MUTE", val],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+            self._log(f"硬件麦克风收音已{'暂停 (ADC MUTE=on)' if muted else '恢复 (ADC MUTE=off)'}")
+        except Exception as exc:
+            self._log(f"切换硬件麦克风静音失败: {exc}")
 
     def _log(self, msg: str) -> None:
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -423,6 +441,7 @@ class DeskGreeterApp:
 
     def _handle_session_end(self, result: SessionResult) -> None:
         self.web_context.owner_relay.cancel(self._active_session_id)
+        self._set_mic_mute(False)
         self._log(
             f"O5 会话结束: reason={result.end_reason}, duration={result.duration_sec:.1f}s, "
             f"exit_code={result.exit_code}, recover={result.needs_error_recover}"
@@ -679,7 +698,8 @@ class DeskGreeterApp:
             pass
 
     def _run_o5_session(self, trigger_type: str, settings: dict[str, Any]) -> None:
-        # 新会话开始前清空上一轮商品核对卡，避免屏幕上残留旧商品图
+        # 新会话开始前确保硬件麦克风处于正常收音态，并清空上一轮商品核对卡
+        self._set_mic_mute(False)
         self._trace_session(f"session_begin trigger={trigger_type}")
         self.web_context.set_last_matched_item(None)
         self._last_active_matched_key = ""
@@ -866,6 +886,7 @@ class DeskGreeterApp:
 
             return 0
         finally:
+            self._set_mic_mute(False)
             self._close_hardware()
             if self.web_server is not None:
                 try:

@@ -389,8 +389,8 @@ class BoardUI:
             accent_soft = teal
             pill_label = "接待中"
             if view.notice_text:
-                role_tag = "联系店长" if view.waiting_owner else "店长电话"
-                hero_title = "请稍候..." if view.waiting_owner else "联系结果"
+                role_tag = "等待店长" if view.waiting_owner else "店长回复"
+                hero_title = "正在等待店长回复" if view.waiting_owner else "店长回复"
                 default_sub = view.notice_text
             elif view.matched_item_name:
                 accent = gold
