@@ -135,6 +135,48 @@ class TestAqaraMcp(unittest.TestCase):
         self.assertIn("早上好松果", cfg["foreground"]["taskPrompt"])
         self.assertIn("松果，下班了", cfg["foreground"]["taskPrompt"])
 
+    def test_daily_review_aggregates_pending_leads_hot_and_missing(self) -> None:
+        from datetime import datetime
+
+        today = datetime.now().strftime("%Y-%m-%d")
+        with storage.GreeterStorage(":memory:") as st:
+            st.add_lead(visitor_name="张三丰", contact="13812345678", intent="预约周六上门勘测", notified=False)
+            st.add_lead(visitor_name="李四", contact="13900001111", intent="已通知的采购单", notified=True)
+            for q in ("网关 M200", "网关 M200", "门窗传感器 T1"):
+                st.add_model_trace(
+                    stage="o5_tool_call",
+                    model_name="MiniCPM-o-5.0",
+                    deployment="test",
+                    tool_name="lookup_catalog",
+                    input_summary=f"query={q}",
+                    decision_summary="ok",
+                    guardrail_flag="exact_model_match",
+                    detail={"query": q},
+                )
+            st.add_model_trace(
+                stage="o5_tool_call",
+                model_name="MiniCPM-o-5.0",
+                deployment="test",
+                tool_name="lookup_catalog",
+                input_summary="query=D6V 手机壳",
+                decision_summary="not found",
+                guardrail_flag="fallback_not_found",
+                detail={"query": "D6V 手机壳"},
+            )
+            rev = aqara_mcp.build_daily_review(st, date_prefix=today)
+            self.assertEqual(rev["leads_today"], 2)
+            self.assertEqual(rev["notified_today"], 1)
+            self.assertEqual(rev["pending_leads_count"], 1)
+            self.assertEqual(rev["hot_queries"][0], {"name": "网关 M200", "count": 2})
+            self.assertEqual(rev["missing_queries"][0], {"query": "D6V 手机壳", "count": 1})
+            # 严禁泄露完整姓名或手机号
+            text = json.dumps(rev, ensure_ascii=False)
+            self.assertNotIn("张三丰", text)
+            self.assertNotIn("13812345678", text)
+            self.assertIn("138****5678", text)
+            self.assertIn("D6V 手机壳", rev["speech"])
+            self.assertIn("1 条尚未通知跟进", rev["speech"])
+
 
 if __name__ == "__main__":
     unittest.main()

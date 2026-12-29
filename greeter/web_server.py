@@ -782,6 +782,17 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
+        <h2 style="margin:0;">晚间留资盘点（闭店自动汇总）</h2>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn" id="btnRefreshReview">刷新盘点</button>
+          <button type="button" class="btn" id="btnCopyReview">复制脱敏日报</button>
+        </div>
+      </div>
+      <div id="dailyReviewBox" class="hint" style="margin-top:0;white-space:pre-line;line-height:1.6;">正在汇总今日接待、待跟进留资、热问商品与未命中缺货词...</div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
         <h2 style="margin:0;">最近留资记录</h2>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#475569;cursor:pointer;user-select:none;">
           <input type="checkbox" id="privacyMaskToggle" checked>
@@ -2364,6 +2375,34 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     }
     loadAqaraStatus();
 
+    var lastReviewText = '';
+    function loadDailyReview() {
+      if (!$('dailyReviewBox')) return;
+      apiJson('/api/daily_review').then(function(res) {
+        var rev = res.review || {};
+        lastReviewText = rev.report_text || '';
+        $('dailyReviewBox').textContent = lastReviewText || '今日暂无接待或留资数据。';
+      }).catch(function() {
+        $('dailyReviewBox').textContent = '晚间盘点加载失败，请点击刷新重试。';
+      });
+    }
+    if ($('btnRefreshReview')) {
+      $('btnRefreshReview').addEventListener('click', loadDailyReview);
+    }
+    if ($('btnCopyReview')) {
+      $('btnCopyReview').addEventListener('click', function() {
+        if (!lastReviewText) { showToast('暂无可复制的日报', 'err'); return; }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(lastReviewText)
+            .then(function() { showToast('已复制脱敏日报', 'ok'); })
+            .catch(function() { showToast('复制失败，请手动选中复制', 'err'); });
+        } else {
+          showToast('当前浏览器不支持一键复制，请手动选中复制');
+        }
+      });
+    }
+    loadDailyReview();
+
     loadState();
   }
 
@@ -3516,6 +3555,14 @@ def _make_handler_class(ctx: WebAppContext):
                     self._send_json(
                         HTTPStatus.OK,
                         {"ok": True, "aqara": aqara_mcp.get_public_aqara_status(cfg_path)},
+                    )
+                    return
+
+                if path == "/api/daily_review":
+                    day = (qs.get("date") or [""])[0].strip()
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "review": aqara_mcp.build_daily_review(ctx.storage, date_prefix=day)},
                     )
                     return
 

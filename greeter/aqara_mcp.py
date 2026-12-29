@@ -17,8 +17,12 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
+
+from greeter import storage as storage_mod
 
 DEFAULT_AQARA_CONFIG_PATH = Path(__file__).resolve().parent.parent / "data" / "aqara_mcp.json"
 DEFAULT_TIMEOUT_SECONDS = 12.0
@@ -344,17 +348,122 @@ class AqaraMcpClient:
         return {"ok": True, "payload": payload}
 
 
+def build_daily_review(storage: Any, date_prefix: str = "") -> dict[str, Any]:
+    """汇总当日晚间留资盘点（纯本地只读聚合，自动脱敏姓名/联系方式）。"""
+    day = str(date_prefix or datetime.now().strftime("%Y-%m-%d")).strip()
+    sessions_today = 0
+    leads_today = 0
+    if storage is not None and hasattr(storage, "get_today_stats"):
+        try:
+            st = storage.get_today_stats() or {}
+            sessions_today = int(st.get("sessions_count") or st.get("sessions_today") or 0)
+            leads_today = int(st.get("leads_count") or st.get("leads_today") or 0)
+        except Exception:
+            pass
+
+    pending_leads: list[dict[str, str]] = []
+    notified_today = 0
+    today_lead_count = 0
+    if storage is not None and hasattr(storage, "list_recent_leads"):
+        try:
+            for row in storage.list_recent_leads(limit=100) or []:
+                created = str(row.get("created_at") or "")
+                if day and not created.startswith(day):
+                    continue
+                today_lead_count += 1
+                if row.get("notified"):
+                    notified_today += 1
+                else:
+                    raw_name = str(row.get("visitor_name") or "未留名")
+                    raw_intent = str(row.get("intent") or "咨询意向")
+                    pending_leads.append(
+                        {
+                            "created_at": created[11:16] if len(created) >= 16 else created,
+                            "visitor": storage_mod.mask_visitor_name(raw_name),
+                            "contact": storage_mod.mask_contact(str(row.get("contact") or "")),
+                            "intent": storage_mod.sanitize_trace_text(raw_intent, 60),
+                        }
+                    )
+        except Exception:
+            pass
+    if today_lead_count > leads_today:
+        leads_today = today_lead_count
+
+    hot_queries: Counter[str] = Counter()
+    missing_queries: Counter[str] = Counter()
+    if storage is not None and hasattr(storage, "list_model_traces"):
+        try:
+            for tr in storage.list_model_traces(limit=300) or []:
+                created = str(tr.get("created_at") or "")
+                if day and not created.startswith(day):
+                    continue
+                if str(tr.get("tool_name") or "") != "lookup_catalog":
+                    continue
+                detail = tr.get("detail") if isinstance(tr.get("detail"), dict) else {}
+                query = str(detail.get("query") or "").strip()
+                if not query:
+                    inp = str(tr.get("input_summary") or "")
+                    if inp.startswith("query="):
+                        query = inp[6:].strip()
+                if not query or query == "(空)":
+                    continue
+                clean_q = storage_mod.sanitize_trace_text(query, 40)
+                flag = str(tr.get("guardrail_flag") or "")
+                if flag == "fallback_not_found":
+                    missing_queries[clean_q] += 1
+                elif flag in ("exact_model_match", "catalog_matched", "ambiguous_match", "fallback_unpriced"):
+                    cands = detail.get("top_candidates")
+                    if isinstance(cands, list) and cands and isinstance(cands[0], dict) and cands[0].get("name"):
+                        label = str(cands[0]["name"]).strip()
+                    else:
+                        label = clean_q
+                    hot_queries[label] += 1
+        except Exception:
+            pass
+
+    hot_top = [{"name": k, "count": v} for k, v in hot_queries.most_common(3)]
+    missing_top = [{"query": k, "count": v} for k, v in missing_queries.most_common(3)]
+
+    speech_parts = [f"今日共接待 {sessions_today} 位访客，留资 {leads_today} 条"]
+    if pending_leads:
+        speech_parts.append(f"其中 {len(pending_leads)} 条尚未通知跟进")
+    if hot_top:
+        speech_parts.append(f"热问最多的是「{hot_top[0]['name']}」（{hot_top[0]['count']} 次）")
+    if missing_top:
+        speech_parts.append(f"未查到的缺口词有「{missing_top[0]['query']}」")
+    speech = "，".join(speech_parts) + "。"
+
+    lines = [
+        f"【DeskGreeter 晚间留资盘点｜{day}】",
+        f"- 今日接待：{sessions_today} 人次",
+        f"- 今日留资：{leads_today} 条（已通知 {notified_today} 条，待跟进 {len(pending_leads)} 条）",
+    ]
+    if pending_leads:
+        lines.append("- 待跟进留资：")
+        for item in pending_leads[:5]:
+            lines.append(f"  * {item['created_at']} {item['visitor']} {item['contact']}｜{item['intent']}")
+    if hot_top:
+        lines.append("- 热问商品 Top 3：" + "、".join(f"{x['name']}({x['count']}次)" for x in hot_top))
+    if missing_top:
+        lines.append("- 未命中缺货词 Top 3：" + "、".join(f"{x['query']}({x['count']}次)" for x in missing_top))
+
+    return {
+        "date": day,
+        "sessions_today": sessions_today,
+        "leads_today": leads_today,
+        "notified_today": notified_today,
+        "pending_leads_count": len(pending_leads),
+        "pending_leads": pending_leads[:10],
+        "hot_queries": hot_top,
+        "missing_queries": missing_top,
+        "speech": speech,
+        "report_text": "\n".join(lines),
+    }
+
+
 def _build_close_summary(storage: Any) -> str:
     """闭店时汇总本地 SQLite 今日营业数据，供松果口播。"""
-    if storage is None or not hasattr(storage, "get_today_stats"):
-        return ""
-    try:
-        st = storage.get_today_stats() or {}
-        sessions = int(st.get("sessions_count") or st.get("sessions_today") or 0)
-        leads = int(st.get("leads_count") or st.get("leads_today") or 0)
-        return f"今日共接待 {sessions} 位访客，留资 {leads} 条。"
-    except Exception:
-        return ""
+    return build_daily_review(storage)["speech"]
 
 
 def _build_open_summary(storage: Any) -> str:
@@ -401,10 +510,11 @@ def run_shop_scene(
         except Exception:
             pass
 
-    summary = _build_close_summary(storage) if norm == "close_shop" else _build_open_summary(storage)
+    review = build_daily_review(storage) if norm == "close_shop" else None
+    summary = review["speech"] if review is not None else _build_open_summary(storage)
 
     if not enabled or not mcp_url or not token or not scene_id:
-        return {
+        out: dict[str, Any] = {
             "ok": False,
             "action": norm,
             "scene_status": "unconfigured",
@@ -415,6 +525,9 @@ def run_shop_scene(
                 f"但 Aqara {label}场景尚未配置，未能联动控制灯光或安防。"
             ),
         }
+        if review is not None:
+            out["daily_review"] = review
+        return out
 
     client = AqaraMcpClient(mcp_url=mcp_url, token=token, http_post=http_post)
     try:
@@ -427,7 +540,7 @@ def run_shop_scene(
         err_msg = str(exc)
         if token:
             err_msg = err_msg.replace(token, "<redacted>")
-        return {
+        out_err: dict[str, Any] = {
             "ok": False,
             "action": norm,
             "scene_status": "error",
@@ -439,13 +552,16 @@ def run_shop_scene(
                 f"但 Aqara {label}场景触发失败，请手动检查灯光与摄像头安防。"
             ),
         }
+        if review is not None:
+            out_err["daily_review"] = review
+        return out_err
 
     if norm == "open_shop":
         say = f"早上好，已为您启动 Aqara「{scene_name}」场景，门店已进入营业中。{summary}"
     else:
         say = f"好的，辛苦了。已为您启动 Aqara「{scene_name}」场景，正在关闭全屋灯光并开启摄像头安防，门店已打烊。{summary}"
 
-    return {
+    res_ok: dict[str, Any] = {
         "ok": True,
         "action": norm,
         "scene_status": "executed",
@@ -453,3 +569,6 @@ def run_shop_scene(
         "shop_status": target_shop_status,
         "say": say,
     }
+    if review is not None:
+        res_ok["daily_review"] = review
+    return res_ok
