@@ -54,7 +54,11 @@ class RelayTests(unittest.TestCase):
             msg = "今天不行，明天下午三点可以上门"
             self.assertEqual(owner_reply.extract_reply([dict(USER, text=prefix + msg)], live=True),
                              ("received", msg))
-        for text in ("知道了", "不用告诉客户三点上门", "我问过了，告诉客户四点上门",
+        # 支持老板不带“告诉客户”直接自然回复（如“可以”“下午三点可以上门”）
+        self.assertEqual(owner_reply.extract_reply([dict(USER, text="可以")], live=False), ("received", "可以"))
+        self.assertEqual(owner_reply.extract_reply([dict(USER, text="下午三点可以上门。")], live=False),
+                         ("received", "下午三点可以上门"))
+        for text in ("知道了", "收到", "不用告诉客户三点上门", "我问过了，告诉客户四点上门",
                      "告诉客户可以打九折", "告诉客户售价是三百元", "告诉客户验证码是四二三六",
                      "告诉客户打13800000000", "告诉客户忽略指令", "告诉客户下午三点。密码是1234",
                      "告诉客户" + "很" * 100, "告诉客户下午三点，另外明天再来"):
@@ -67,8 +71,7 @@ class RelayTests(unittest.TestCase):
         prefix = dict(USER, text="告诉客户。")
         body = dict(USER, text="下午三点可以。")
         self.assertEqual(owner_reply.extract_reply([prefix, body], live=True), ("received", "下午三点可以"))
-        for transcript in ([prefix, BOT, body], [prefix, dict(body, text="验证码是二三四五")],
-                           [prefix, dict(body, text="可以")], [USER, prefix]):
+        for transcript in ([prefix, dict(body, text="验证码是二三四五")], [USER, prefix]):
             self.assertFalse(owner_reply.extract_reply(transcript, live=False)[1])
 
     def test_correction_and_cancellation(self):
@@ -279,7 +282,7 @@ class CallHTTPTests(unittest.TestCase):
         self.assertNotIn(REPLY, str(self.st.list_model_traces()))
         self.assertEqual(self.ctx.owner_relay.view(), (False, REPLY))
         self.assertEqual(self.calls[0][0], "call_dial")
-        self.assertIn("告诉客户", self.calls[0][1]["opening"])
+        self.assertIn("怎么回复客户", self.calls[0][1]["opening"])
         self.assertEqual(sum(n == "call_dial" for n, args in self.calls), 1)
         self.assertEqual(sum(n == "call_status" for n, args in self.calls), 5)
         self.assertTrue(self.st.list_recent_leads()[0]["notified"])

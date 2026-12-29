@@ -106,16 +106,32 @@ def _default_auth_http_sender(
 
 
 def _build_agenthand_opening(title: str, message: str) -> str:
-    """将通知标题与正文整理为适合电话语音播报的简明口播开场白。"""
+    """将通知标题与正文精简为一句直奔主题的电话开场白（只说客户是谁、要干什么）。"""
     clean_title = " ".join(str(title or "").split())
-    clean_msg = "，".join(line.strip() for line in str(message or "").splitlines() if line.strip())
-    parts = ["老板您好，松果前台来电提醒。"]
-    if clean_title:
-        parts.append(f"{clean_title}。")
-    if clean_msg:
-        parts.append(f"{clean_msg}。")
-    parts.append("请您及时处理。")
-    return "".join(parts)[:320]
+    visitor = ""
+    if "新访客留资：" in clean_title:
+        visitor = clean_title.split("新访客留资：", 1)[1].strip()
+    intent = ""
+    for line in str(message or "").splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith(("咨询意向：", "事项：")):
+            intent = s.split("：", 1)[1].strip()
+            break
+    if not intent:
+        # 回退过滤掉紧急度与联系方式整行，保留核心诉求
+        kept = [
+            ln.strip()
+            for ln in str(message or "").splitlines()
+            if ln.strip() and not ln.strip().startswith(("紧急度：", "联系方式：", "联系："))
+        ]
+        intent = "，".join(kept) or clean_title
+    if visitor and visitor not in ("未留名", "未留名访客"):
+        text = f"松果前台，{visitor}：{intent}。"
+    else:
+        text = f"松果前台，{intent}。"
+    return text[:180]
 
 
 def build_payload(
@@ -524,9 +540,9 @@ class Notifier:
         if not self._agenthand_auth_path.is_file():
             return False, f"未找到 AgentHand 授权文件，请先完成配对 ({masked})"
         opening = _build_agenthand_opening(title, message)
-        goal = "向老板清晰播报松果前台的访客留资或门店呼叫信息，确认收到后礼貌结束通话。"
+        goal = "只用一句话说清客户需求，听完老板回复后直接礼貌挂断，不要复述确认。"
         if ticket is not None:
-            opening = opening.removesuffix("请您及时处理。")[:260] + owner_reply.OPENING
+            opening = opening[:180] + owner_reply.OPENING
             goal = owner_reply.GOAL
         try:
             result = self._agenthand_rpc("call_dial", {
