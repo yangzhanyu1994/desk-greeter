@@ -3160,7 +3160,17 @@ class WebAppContext:
         self._matched_revision = None
         self._last_owner_reply_ts: float = 0.0
         self._last_owner_reply_sid: Optional[int] = None
+        self._pending_shop_action: Optional[str] = None
         self._lookup_seq: int = 0
+
+    def set_pending_shop_action(self, action: Optional[str]) -> None:
+        """记录由待机屏「开始营业 / 闭店打烊」按钮触发的待核验门店动作。"""
+        with self._lock:
+            self._pending_shop_action = str(action).strip().lower() if action else None
+
+    def get_pending_shop_action(self) -> Optional[str]:
+        with self._lock:
+            return self._pending_shop_action
 
     def attach_image_url(self, item: Dict[str, Any]) -> Dict[str, Any]:
         """为存在 image_path 的商品字典补充 image_url。"""
@@ -4720,16 +4730,20 @@ def _make_handler_class(ctx: WebAppContext):
                 if path == "/api/tools/run_shop_scene":
                     t0 = time.monotonic()
                     body = self._read_json()
-                    action = str(body.get("action") or "").strip().lower()
+                    pending_action = ctx.get_pending_shop_action()
+                    action = pending_action or str(body.get("action") or "").strip().lower()
                     passphrase = str(body.get("passphrase") or "").strip()
                     cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    scene_source = "touch_passphrase" if pending_action else "voice"
                     res = aqara_mcp.run_shop_scene(
                         ctx.storage,
                         action,
                         config_path=cfg_path,
-                        source="voice",
+                        source=scene_source,
                         passphrase=passphrase,
                     )
+                    if pending_action and res.get("ok"):
+                        ctx.set_pending_shop_action(None)
                     flag = "ok" if res.get("ok") else str(res.get("scene_status") or "error")
                     ctx.record_trace(
                         stage="o5_tool_call",

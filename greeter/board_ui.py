@@ -27,6 +27,7 @@ DEFAULT_QR_PATH = "data/owner_qr.png"
 
 # 触控热区定义：(x1, y1, x2, y2)
 HITBOX_CONSULT: Tuple[int, int, int, int] = (28, 344, 370, 408)
+HITBOX_SHOP_MODE: Tuple[int, int, int, int] = (408, 352, 596, 400)
 HITBOX_EXIT: Tuple[int, int, int, int] = (534, 442, 612, 472)
 
 
@@ -36,9 +37,11 @@ def _in_box(x: int, y: int, box: Tuple[int, int, int, int]) -> bool:
 
 
 def hit_test(x: int, y: int) -> Optional[str]:
-    """根据触屏坐标判断命中按钮，返回 consult / exit / None。"""
+    """根据触屏坐标判断命中按钮，返回 consult / shop_mode / exit / None。"""
     if _in_box(x, y, HITBOX_CONSULT):
         return "consult"
+    if _in_box(x, y, HITBOX_SHOP_MODE):
+        return "shop_mode"
     if _in_box(x, y, HITBOX_EXIT):
         return "exit"
     return None
@@ -544,33 +547,42 @@ class BoardUI:
             if view.matched_item_status:
                 canvas.draw_string(cx1 + 136, price_y + 3, view.matched_item_status[:6], color=muted, scale=0.66)
         else:
-            qr_img = self._load_qr_image(view.qr_path, size=176)
+            is_closed = "打烊" in str(view.status_badge or "")
+            mode_label = "已打烊" if is_closed else "营业中"
+            mode_btn_text = "开始营业 >" if is_closed else "闭店打烊 >"
+            sx1, sy1, sx2, sy2 = HITBOX_SHOP_MODE
+
+            qr_img = self._load_qr_image(view.qr_path, size=164)
             if qr_img is not None:
-                canvas.draw_string(cx1 + 42, cy1 + 14, "扫码联系店长", color=ivory, scale=0.86)
-                # 白色垫底区域 (192x192) 居中于 220px 宽卡片 -> x=392+14=406
-                mat_x, mat_y, mat_s = cx1 + 14, cy1 + 48, 192
+                canvas.draw_string(cx1 + 42, cy1 + 12, "扫码联系店长", color=ivory, scale=0.86)
+                mat_x, mat_y, mat_s = cx1 + 20, cy1 + 44, 180
                 canvas.draw_rect(mat_x, mat_y, mat_s, mat_s, color=qr_mat, thickness=-1)
-                # 二维码 (176x176) 在垫底内四周留 8px 白边方便扫码
                 canvas.draw_image(mat_x + 8, mat_y + 8, qr_img)
-                self._draw_line_safe(canvas, cx1 + 16, cy1 + 256, cx1 + cw - 16, cy1 + 256, color=line_dim, thickness=1)
-                canvas.draw_string(cx1 + 18, cy1 + 268, f"营业  {(view.business_hours or '09:00-21:00')[:13]}", color=muted, scale=0.72)
-                if view.wifi_name:
-                    canvas.draw_string(cx1 + 18, cy1 + 298, f"WiFi  {view.wifi_name[:12]}", color=gold_bright, scale=0.72)
-                else:
-                    canvas.draw_string(cx1 + 18, cy1 + 298, "留资 / 定制 / 售后", color=subtle, scale=0.70)
+                self._draw_line_safe(canvas, cx1 + 16, cy1 + 236, cx1 + cw - 16, cy1 + 236, color=line_dim, thickness=1)
+                canvas.draw_string(cx1 + 18, cy1 + 246, f"营业  {(view.business_hours or '09:00-21:00')[:13]}", color=muted, scale=0.70)
             else:
                 canvas.draw_string(cx1 + 20, cy1 + 22, "STORE INFO", color=gold, scale=0.68)
                 canvas.draw_string(cx1 + 20, cy1 + 48, "门店信息", color=ivory, scale=1.02)
                 self._draw_line_safe(canvas, cx1 + 20, cy1 + 92, cx1 + cw - 20, cy1 + 92, color=line_dim, thickness=1)
-                canvas.draw_string(cx1 + 20, cy1 + 112, "营业时间", color=subtle, scale=0.72)
-                canvas.draw_string(cx1 + 20, cy1 + 138, (view.business_hours or "09:00 - 21:00")[:14], color=ivory, scale=0.84)
-                canvas.draw_string(cx1 + 20, cy1 + 190, "客用 Wi-Fi", color=subtle, scale=0.72)
-                wifi_line = view.wifi_name[:14] if view.wifi_name else "未设置"
-                canvas.draw_string(cx1 + 20, cy1 + 216, wifi_line, color=gold_bright, scale=0.84)
-                if view.wifi_password:
-                    canvas.draw_string(cx1 + 20, cy1 + 248, f"密码  {view.wifi_password[:12]}", color=muted, scale=0.72)
-                self._draw_line_safe(canvas, cx1 + 20, cy1 + 286, cx1 + cw - 20, cy1 + 286, color=line_dim, thickness=1)
-                canvas.draw_string(cx1 + 20, cy1 + 298, "后台可上传店长二维码", color=subtle, scale=0.66)
+                canvas.draw_string(cx1 + 20, cy1 + 110, "营业时间", color=subtle, scale=0.72)
+                canvas.draw_string(cx1 + 20, cy1 + 136, (view.business_hours or "09:00 - 21:00")[:14], color=ivory, scale=0.84)
+                canvas.draw_string(cx1 + 20, cy1 + 186, "当前状态", color=subtle, scale=0.72)
+                canvas.draw_string(cx1 + 20, cy1 + 214, mode_label, color=gold_bright if not is_closed else muted, scale=0.98)
+                self._draw_line_safe(canvas, cx1 + 20, cy1 + 266, cx1 + cw - 20, cy1 + 266, color=line_dim, thickness=1)
+
+            # 右侧卡片底部「营业 / 打烊」触屏按钮（不展示客用 Wi-Fi，点击后核验店长口令执行）
+            if upper_mode == "STANDBY":
+                if is_closed:
+                    canvas.draw_rect(sx1, sy1, sx2 - sx1, sy2 - sy1, color=gold, thickness=-1)
+                    canvas.draw_string(sx1 + 36, sy1 + 12, mode_btn_text, color=dark_text, scale=0.84)
+                else:
+                    canvas.draw_rect(sx1, sy1, sx2 - sx1, sy2 - sy1, color=btn_dim_bg, thickness=-1)
+                    canvas.draw_rect(sx1, sy1, sx2 - sx1, sy2 - sy1, color=gold, thickness=1)
+                    canvas.draw_string(sx1 + 36, sy1 + 12, mode_btn_text, color=gold_bright, scale=0.84)
+            else:
+                canvas.draw_rect(sx1, sy1, sx2 - sx1, sy2 - sy1, color=btn_dim_bg, thickness=-1)
+                canvas.draw_rect(sx1, sy1, sx2 - sx1, sy2 - sy1, color=border_card, thickness=1)
+                canvas.draw_string(sx1 + 42, sy1 + 12, mode_label, color=muted, scale=0.80)
 
         # 5. 极简底栏 (y=434..480)
         self._draw_line_safe(canvas, 0, 434, self.width, 434, color=line_dim, thickness=1)

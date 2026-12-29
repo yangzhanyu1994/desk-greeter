@@ -1440,6 +1440,7 @@ class TestBoardAndBusyLock(unittest.TestCase):
 
     def test_board_ui_helpers(self) -> None:
         self.assertEqual(board_ui.hit_test(100, 350), "consult")
+        self.assertEqual(board_ui.hit_test(500, 375), "shop_mode")
         self.assertEqual(board_ui.hit_test(580, 450), "exit")
         self.assertIsNone(board_ui.hit_test(10, 10))
         badge, notice = board_ui.status_message_for_mode("ERROR_RECOVER")

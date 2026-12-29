@@ -375,6 +375,20 @@ class TestAqaraMcp(unittest.TestCase):
                 self.assertEqual(r_ok["scene_status"], "executed")
                 self.assertEqual(calls, 1)
 
+                # 触屏营业/打烊按钮：即使关闭语音直控，只要口令正确也放行；错口令与未设口令拒绝
+                aqara_mcp.reset_scene_cooldown()
+                aqara_mcp.save_aqara_config({"allow_voice_control": False}, config_path=cfg_path)
+                r_touch_bad = aqara_mcp.run_shop_scene(
+                    st, "open_shop", config_path=cfg_path, http_post=fake_post, source="touch_passphrase", passphrase="错口令"
+                )
+                self.assertFalse(r_touch_bad["ok"])
+                self.assertEqual(r_touch_bad["scene_status"], "passphrase_invalid")
+                r_touch_ok = aqara_mcp.run_shop_scene(
+                    st, "open_shop", config_path=cfg_path, http_post=fake_post, source="touch_passphrase", passphrase="火星一号"
+                )
+                self.assertTrue(r_touch_ok["ok"])
+                self.assertEqual(r_touch_ok["scene_status"], "executed")
+
     def test_conversion_counts_distinct_linked_sessions_in_window(self):
         with storage.GreeterStorage(":memory:") as st:
             day = "2026-12-29"

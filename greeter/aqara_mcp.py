@@ -823,8 +823,35 @@ def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
     label, target_shop_status = _ACTION_LABELS[norm]
     cfg = load_aqara_config(config_path)
 
-    # 语音工具默认禁止直控真实设备，必须由店长在管理台显式开启 allow_voice_control
-    if source == "voice" and not bool(cfg.get("allow_voice_control")):
+    # 触屏点击「开始营业/闭店打烊」强制要求设置并核验店长口令；纯语音通道须先开启 allow_voice_control
+    if source == "touch_passphrase":
+        expected_phrase = _normalize_passphrase(str(cfg.get("voice_passphrase") or ""))
+        if not expected_phrase:
+            return {
+                "ok": False,
+                "action": norm,
+                "scene_status": "passphrase_not_configured",
+                "shop_status": "",
+                "say": f"请先在管理台店铺设置里配置店长专属口令，再通过屏幕执行{label}。",
+            }
+        given_phrase = _normalize_passphrase(passphrase)
+        if not given_phrase:
+            return {
+                "ok": False,
+                "action": norm,
+                "scene_status": "passphrase_required",
+                "shop_status": "",
+                "say": f"请说出您的店长口令，核验通过后为您执行{label}。",
+            }
+        if not hmac.compare_digest(given_phrase.encode("utf-8"), expected_phrase.encode("utf-8")):
+            return {
+                "ok": False,
+                "action": norm,
+                "scene_status": "passphrase_invalid",
+                "shop_status": "",
+                "say": f"店长口令不正确，已拒绝执行{label}。",
+            }
+    elif source == "voice" and not bool(cfg.get("allow_voice_control")):
         return {
             "ok": False,
             "action": norm,

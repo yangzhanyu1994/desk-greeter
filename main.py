@@ -441,6 +441,7 @@ class DeskGreeterApp:
 
     def _handle_session_end(self, result: SessionResult) -> None:
         self.web_context.owner_relay.cancel(self._active_session_id)
+        self.web_context.set_pending_shop_action(None)
         self._set_mic_mute(False)
         self._log(
             f"O5 会话结束: reason={result.end_reason}, duration={result.duration_sec:.1f}s, "
@@ -624,10 +625,11 @@ class DeskGreeterApp:
             daemon=True,
         ).start()
 
-    def _ensure_welcome_wav(self, settings: dict[str, Any]) -> Optional[Path]:
-        """用面壁 VoxCPM2 将当前欢迎语合成为本地缓存 WAV，避免每次唤醒重复请求。"""
+    def _ensure_welcome_wav(self, settings: dict[str, Any], text_override: str = "") -> Optional[Path]:
+        """用面壁 VoxCPM2 将当前欢迎语（或指定短提示语）合成为本地缓存 WAV，避免每次唤醒重复请求。"""
         welcome = str(
-            settings.get("welcome_msg")
+            text_override
+            or settings.get("welcome_msg")
             or settings.get("welcome_message")
             or "您好，有什么可以帮您的？可以让我查价格，咨询产品功能，或者把产品拿过来给我看。"
         ).strip()
@@ -661,12 +663,12 @@ class DeskGreeterApp:
             self._log(f"保存迎宾语音缓存失败: {exc}")
             return None
 
-    def _play_welcome_greeting(self, settings: dict[str, Any]) -> None:
+    def _play_welcome_greeting(self, settings: dict[str, Any], text_override: str = "") -> None:
         """在启动 O5 前通过 plughw:0,1 同步播报迎宾语，播完自动释放声卡供 O5 独占使用。"""
         aplay_bin = shutil.which("aplay")
         if not aplay_bin:
             return
-        wav_path = self._ensure_welcome_wav(settings)
+        wav_path = self._ensure_welcome_wav(settings, text_override=text_override)
         if wav_path is None or not wav_path.is_file():
             return
         # MaixCAM2 无默认 ALSA 设备，必须优先指定 plughw:0,1，且同步播完并留出声卡释放缓冲再交接给 O5
@@ -703,9 +705,17 @@ class DeskGreeterApp:
         except Exception:
             pass
 
-    def _run_o5_session(self, trigger_type: str, settings: dict[str, Any]) -> None:
+    def _run_o5_session(
+        self,
+        trigger_type: str,
+        settings: dict[str, Any],
+        *,
+        welcome_override: str = "",
+        pending_shop_action: Optional[str] = None,
+    ) -> None:
         # 新会话开始前确保硬件麦克风处于正常收音态，并清空上一轮商品核对卡
         self._set_mic_mute(False)
+        self.web_context.set_pending_shop_action(pending_shop_action)
         self._trace_session(f"session_begin trigger={trigger_type}")
         self.web_context.set_last_matched_item(None)
         self._last_active_matched_key = ""
@@ -713,7 +723,7 @@ class DeskGreeterApp:
         self._trace_session("flash_start")
         self._flash_welcome_light(0.35)
         self._trace_session("welcome_start")
-        self._play_welcome_greeting(settings)
+        self._play_welcome_greeting(settings, text_override=welcome_override)
         self._trace_session("welcome_done")
         try:
             sess = self.storage.create_session(trigger_type=trigger_type)
@@ -834,6 +844,24 @@ class DeskGreeterApp:
                         if action == "consult" and self.guard.request_manual_trigger("touch_button", now):
                             was_pressed = True
                             self._run_o5_session("touch_button", settings)
+                            continue
+                        if action == "shop_mode" and self.guard.request_manual_trigger("shop_mode_button", now):
+                            was_pressed = True
+                            cur_status = str(settings.get("shop_status") or settings.get("status_label") or "")
+                            is_closed = "打烊" in cur_status
+                            target_action = "open_shop" if is_closed else "close_shop"
+                            prompt_wav = (
+                                "请说店长口令，核验后开启营业模式"
+                                if is_closed
+                                else "请说店长口令，核验后开启闭店模式"
+                            )
+                            self._log(f"用户点击屏幕营业/打烊按钮，请求口令核验: target={target_action}")
+                            self._run_o5_session(
+                                "shop_mode_button",
+                                settings,
+                                welcome_override=prompt_wav,
+                                pending_shop_action=target_action,
+                            )
                             continue
                     was_pressed = bool(pressed)
 

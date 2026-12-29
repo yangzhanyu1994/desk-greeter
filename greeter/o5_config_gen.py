@@ -198,7 +198,7 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
             "【Aqara 门店开店 / 闭店场景（仅店长口令触发）】\n"
             "- 只有听到店长明确说“早上好松果，准备开始营业”或“开店营业”时，才调用 run_shop_scene(action=\"open_shop\")，启动开店场景并将门店切换为营业中；\n"
             "- 只有听到店长明确说“松果，下班了”“准备闭店”或“开始打烊”时，才调用 run_shop_scene(action=\"close_shop\")，启动闭店场景并将门店切换为已打烊；\n"
-            "- 若店长设置了专属口令或工具提示需要口令核验，必须先请店长亲口说出专属口令，再将其原样填入 passphrase 参数；严禁猜测或编造口令；\n"
+            "- 若店长设置了专属口令、工具提示需要口令核验、或刚才硬件提示“请说店长口令，核验后开启营业/闭店模式”，当听到对方说出简短口令时，立刻将其原样填入 passphrase 调用 run_shop_scene(action=\"open_shop\" 或 \"close_shop\", passphrase=...)；严禁猜测或编造口令；\n"
             "- 普通顾客问价或闲聊时严禁调用 run_shop_scene；收到结果后严格按返回的 say 如实告知，未配置、未授权或触发失败时严禁谎称“已开灯 / 已关灯 / 安防已就位”。"
         ),
     ]
