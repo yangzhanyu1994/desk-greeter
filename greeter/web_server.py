@@ -4742,8 +4742,17 @@ def _make_handler_class(ctx: WebAppContext):
                         source=scene_source,
                         passphrase=passphrase,
                     )
-                    if pending_action and res.get("ok"):
+                    if pending_action:
                         ctx.set_pending_shop_action(None)
+                        # 触屏口令核验后（无论成功或拒绝）延时结束本次核验会话回待机，确保屏幕按钮立即可再次点击
+                        if ctx.on_end_session is not None and res.get("scene_status") in (
+                            "executed",
+                            "passphrase_invalid",
+                            "passphrase_not_configured",
+                            "cooldown",
+                            "error",
+                        ):
+                            ctx.on_end_session(f"触屏门店状态核验: {res.get('scene_status')}")
                     flag = "ok" if res.get("ok") else str(res.get("scene_status") or "error")
                     ctx.record_trace(
                         stage="o5_tool_call",

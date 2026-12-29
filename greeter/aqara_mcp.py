@@ -535,11 +535,15 @@ class AqaraMcpClient:
 
 
 _PASSPHRASE_PUNCT_RE = re.compile(r"[\s,，。！!？?、:：;；“”\"'「」()（）-]+")
+_PASSPHRASE_PREFIX_RE = re.compile(r"^(?:我的|我们的)?(?:店长)?(?:专属)?(?:开店|闭店|打烊|营业)?(?:口令|密码|暗号)(?:是|为)?")
+_CN_DIGIT_MAP = str.maketrans("零〇一二两三四五六七八九幺", "0012234567891")
 
 
 def _normalize_passphrase(text: str) -> str:
-    """归一化语音口令（忽略空白与常见标点、不区分英文字母大小写），提升语音识别容错。"""
-    return _PASSPHRASE_PUNCT_RE.sub("", str(text or "").strip()).lower()
+    """归一化语音口令（去标点空白、去“口令是”前缀、统一中英文数字，提升语音核验准确率）。"""
+    s = _PASSPHRASE_PUNCT_RE.sub("", str(text or "").strip()).lower()
+    s = _PASSPHRASE_PREFIX_RE.sub("", s)
+    return s.translate(_CN_DIGIT_MAP)
 
 
 def _resolve_period_range(period: str, anchor_date: str = "") -> tuple[str, str, str, str]:

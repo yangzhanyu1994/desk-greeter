@@ -395,6 +395,15 @@ class TestAqaraMcp(unittest.TestCase):
                 self.assertTrue(r_touch_ok["ok"])
                 self.assertEqual(r_touch_ok["scene_status"], "executed")
 
+                # 中文数字/阿拉伯数字及“口令是”前缀应归一化一致
+                aqara_mcp.reset_scene_cooldown()
+                aqara_mcp.save_aqara_config({"voice_passphrase": "6688"}, config_path=cfg_path)
+                r_cn_digit = aqara_mcp.run_shop_scene(
+                    st, "open_shop", config_path=cfg_path, http_post=fake_post, source="touch_passphrase", passphrase="口令是六六八八！"
+                )
+                self.assertTrue(r_cn_digit["ok"])
+                self.assertEqual(r_cn_digit["scene_status"], "executed")
+
     def test_conversion_counts_distinct_linked_sessions_in_window(self):
         with storage.GreeterStorage(":memory:") as st:
             day = "2026-12-29"
