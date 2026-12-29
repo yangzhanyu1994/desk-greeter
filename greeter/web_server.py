@@ -4414,6 +4414,55 @@ def _make_handler_class(ctx: WebAppContext):
                     urgency = str(body.get("urgency") or "normal").strip() or "normal"
                     visitor_name = str(body.get("visitor_name") or "").strip()
                     contact = str(body.get("contact") or "").strip()
+                    if _is_placeholder_contact(contact):
+                        ctx.record_trace(
+                            stage="o5_tool_call",
+                            model_name="MiniCPM-o-5.0",
+                            deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                            tool_name="notify_owner",
+                            input_summary=f"urgency={urgency}, reason={reason[:50]}",
+                            decision_summary="占位假号硬拦截：拒绝无真实联系方式外呼",
+                            guardrail_flag="guard_blocked",
+                            latency_ms=(time.monotonic() - t0) * 1000.0,
+                        )
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": False,
+                                "guardrail_flag": "guard_blocked",
+                                "notified": False,
+                                "owner_reply_status": "no_reply",
+                                "detail": "检测到疑似虚构占位联系方式，已拦截。请先向顾客采集真实称呼与手机号后再调用 save_lead。",
+                            },
+                        )
+                        return
+                    purchase_words = ("购买", "订购", "下单", "采购", "送到", "发货", "买一个", "买两", "买这")
+                    if (
+                        urgency != "urgent"
+                        and not contact
+                        and any(w in reason for w in purchase_words)
+                    ):
+                        ctx.record_trace(
+                            stage="o5_tool_call",
+                            model_name="MiniCPM-o-5.0",
+                            deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
+                            tool_name="notify_owner",
+                            input_summary=f"urgency={urgency}, reason={reason[:50]}",
+                            decision_summary="订购缺联系方式拦截：先引导顾客留称呼与手机号再走 save_lead",
+                            guardrail_flag="guard_blocked",
+                            latency_ms=(time.monotonic() - t0) * 1000.0,
+                        )
+                        self._send_json(
+                            HTTPStatus.OK,
+                            {
+                                "ok": False,
+                                "guardrail_flag": "guard_blocked",
+                                "notified": False,
+                                "owner_reply_status": "no_reply",
+                                "detail": "普通订购与配送预约须先礼貌采集顾客的真实称呼和手机号，再调用 save_lead 登记并联系店长；切勿未要联系方式直接呼叫。",
+                            },
+                        )
+                        return
                     lines = [f"事项：{reason}", f"紧急度：{urgency}"]
                     if visitor_name:
                         lines.append(f"访客：{visitor_name}")
@@ -4545,9 +4594,15 @@ def _make_handler_class(ctx: WebAppContext):
                     t0 = time.monotonic()
                     body = self._read_json()
                     summary = str(body.get("summary") or "接待结束").strip()
-                    # 新版工具要求独立的顾客原话，旧版只兼容整句为明确告别的摘要。
+                    # 新版工具要求独立的顾客原话，旧版只兼容整句为明确告别的摘要；
+                    # 刚查完商品 25 秒内若 summary 仅描述查价结果且无告别意图，也拦截防模型编造 farewell 误挂。
                     farewell = str(body.get("farewell", summary) or "").strip()
-                    if ctx.is_active_fn() and not _explicit_farewell(farewell):
+                    summary_farewell_hints = ("再见", "拜拜", "先走", "离开", "离店", "告别", "不看", "不需要", "结束", "走了")
+                    recent_lookup_no_leave = (
+                        ctx.get_last_matched_item(max_age_sec=25.0) is not None
+                        and not any(w in summary for w in summary_farewell_hints)
+                    )
+                    if ctx.is_active_fn() and (not _explicit_farewell(farewell) or recent_lookup_no_leave):
                         waiting = ctx.owner_relay.view()[0]
                         guidance = ("仍在等待店长回话，请保留接待。" if waiting else
                                     "顾客尚未明确道别，请继续接待并等待回应。")

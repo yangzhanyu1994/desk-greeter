@@ -1564,6 +1564,19 @@ class TestBoardAndBusyLock(unittest.TestCase):
                         self.assertEqual(res_fake["guardrail_flag"], "guard_blocked")
                     self.assertEqual(len(st.list_recent_leads(limit=20)), 1)
 
+                    # 4c. 订购类无联系方式绕过留资直接调用 notify_owner 必须被拦截
+                    code_no_contact, res_no_contact = _req_json(
+                        f"{base}/api/tools/notify_owner",
+                        method="POST",
+                        payload={
+                            "urgency": "normal",
+                            "reason": "顾客购买C200和M200，询问能否明天下午送到北京",
+                        },
+                    )
+                    self.assertEqual(code_no_contact, 200)
+                    self.assertFalse(res_no_contact["ok"])
+                    self.assertEqual(res_no_contact["guardrail_flag"], "guard_blocked")
+
                     # 5. 查询实时追踪接口与脱敏断言
                     code5, tr_res = _req_json(f"{base}/api/traces?limit=20")
                     self.assertEqual(code5, 200)

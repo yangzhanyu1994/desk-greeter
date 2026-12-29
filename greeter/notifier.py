@@ -437,11 +437,11 @@ class Notifier:
         """共享 OAuth 刷新与 JSON/SSE 解码。读操作可重试，外呼仅在确定 401 后刷新一次。"""
         def timeout() -> float:
             if deadline is None:
-                return max(12.0, self.timeout_seconds)
+                return max(22.0 if tool == "call_dial" else 12.0, self.timeout_seconds)
             remaining = deadline - self._clock()
             if remaining <= 0:
                 raise TimeoutError()
-            return min(12.0 if tool == "call_dial" else 5.0, remaining)
+            return min(22.0 if tool == "call_dial" else 5.0, remaining)
 
         def read_auth() -> dict[str, Any]:
             auth = json.loads(self._agenthand_auth_path.read_text(encoding="utf-8"))
