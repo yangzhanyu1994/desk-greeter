@@ -436,10 +436,14 @@ def build_period_review(
     sessions_count = 0
     avg_duration_sec = 0.0
     leads_count = 0
+    converted_sessions = None
+    unattributed_leads = None
     if storage is not None:
         try:
             if hasattr(storage, "get_period_stats"):
                 st = storage.get_period_stats(start_date, end_date) or {}
+                converted_sessions = st.get("converted_sessions")
+                unattributed_leads = st.get("unattributed_leads")
                 sessions_count = int(st.get("sessions_count") or 0)
                 avg_duration_sec = float(st.get("avg_duration_sec") or 0.0)
                 leads_count = int(st.get("leads_count") or 0)
@@ -535,7 +539,13 @@ def build_period_review(
         hot_top = [{"name": k, "count": v} for k, v in hot_queries.most_common(5)]
         missing_top = [{"query": k, "count": v} for k, v in missing_queries.most_common(5)]
 
-    conversion_rate = round((leads_count / sessions_count) * 100.0, 1) if sessions_count > 0 else 0.0
+    # 分子和分母都为接待次数。重复留资、手工录入或跨期留资只计入明细。
+    conversion_rate = (
+        round(100.0 * converted_sessions / sessions_count, 1)
+        if sessions_count and converted_sessions is not None else None
+    )
+    conversion_text = (f"{conversion_rate}%（{converted_sessions}/{sessions_count} 次接待）"
+                       if conversion_rate is not None else "暂无可计算的接待数据")
     date_range_label = end_date if start_date == end_date else f"{start_date} ~ {end_date}"
 
     plan_hints: list[str] = []
@@ -560,8 +570,11 @@ def build_period_review(
     lines = [
         f"【DeskGreeter 经营复盘（{period_label}）｜{date_range_label}】",
         f"- 接待统计：{sessions_count} 人次（平均接待 {avg_duration_sec}s）",
-        f"- 留资统计：{leads_count} 条（已通知 {notified_count} 条，待跟进 {len(pending_leads)} 条，留资转化率 {conversion_rate}%）",
+        f"- 留资统计：{leads_count} 条（已通知 {notified_count} 条，待跟进 {len(pending_leads)} 条）",
+        f"- 留资转化率：{conversion_text}",
     ]
+    if unattributed_leads:
+        lines.append(f"- 其中 {unattributed_leads} 条未关联到本期接待，未计入转化率。")
     if pending_leads:
         lines.append("- 待跟进留资（已脱敏）：")
         for item in pending_leads[:5]:
@@ -587,6 +600,8 @@ def build_period_review(
         "notified_count": notified_count,
         "pending_leads_count": len(pending_leads),
         "conversion_rate": conversion_rate,
+        "converted_sessions": converted_sessions,
+        "unattributed_leads": unattributed_leads,
         "pending_leads": pending_leads[:20],
         "hot_queries": hot_top,
         "missing_queries": missing_top,

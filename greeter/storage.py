@@ -881,11 +881,15 @@ class GreeterStorage:
                 """
                 SELECT
                     COUNT(*) AS cnt,
-                    COALESCE(SUM(CASE WHEN notified = 1 THEN 1 ELSE 0 END), 0) AS notified_cnt
-                FROM leads
-                WHERE substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?
+                    COALESCE(SUM(l.notified = 1), 0) AS notified_cnt,
+                    COUNT(DISTINCT v.id) AS converted,
+                    COUNT(*) - COUNT(v.id) AS unattributed
+                FROM leads AS l
+                LEFT JOIN visitor_sessions AS v
+                    ON v.id = l.session_id AND substr(v.started_at, 1, 10) BETWEEN ? AND ?
+                WHERE substr(l.created_at, 1, 10) BETWEEN ? AND ?
                 """,
-                (s, e),
+                (s, e, s, e),
             ).fetchone()
             return {
                 "start_date": s,
@@ -894,6 +898,8 @@ class GreeterStorage:
                 "avg_duration_sec": round(float(s_row["avg_dur"]), 1),
                 "leads_count": int(l_row["cnt"]),
                 "leads_notified": int(l_row["notified_cnt"]),
+                "converted_sessions": int(l_row["converted"]),
+                "unattributed_leads": int(l_row["unattributed"]),
             }
 
     def record_product_metric(

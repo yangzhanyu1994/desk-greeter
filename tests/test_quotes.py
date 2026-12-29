@@ -22,6 +22,44 @@ class QuoteTests(unittest.TestCase):
     def lookup(self, q):
         return web_server.lookup_quote(self.store, q)
 
+    def test_only_accessory_never_prices_host_or_bare_model(self):
+        for host, model, part, category in (
+            ("语音伴侣", "H1", "底座", "配件"),
+            ("语音伴侣", "H1", "底座", ""),
+            ("网关", "M200", "支架", "网关"),
+            ("窗帘电机", "C200", "传动箱", "配件"),
+            ("窗帘电机", "C200", "专用小零件", "窗帘配件"),
+        ):
+            with self.subTest(part=part, category=category):
+                self.store.replace_catalog_items([])
+                title = host + model + part
+                row = self.add(title, category=category, price="38元/个")
+                for q in (host + model, model, host + " " + model + " 多少钱"):
+                    answer = self.lookup(q)
+                    self.assertFalse(answer.verified, q)
+                    self.assertNotIn("38元", str(answer))
+                if part != "专用小零件":
+                    self.assertTrue(self.lookup(title).verified)
+                pic = {"name": title}
+                self.assertFalse(web_server._review_visual(self.store, pic, host + model, [row]).verified)
+
+    def test_accessory_cannot_replace_host_and_explicit_accessory_still_works(self):
+        host = self.add("语音伴侣 H1", category="音箱", price="299元/个")
+        base = self.add("语音伴侣 H1 底座", category="配件", price="38元/个")
+        self.assertFalse(self.lookup("H1").verified)
+        self.assertEqual(self.lookup("语音伴侣 H1").item, host)
+        self.assertEqual(self.lookup("H1 底座").item, base)
+        self.assertFalse(quotes.verify_quote(self.store, "语音伴侣 H1", [base]).verified)
+        self.add("语音伴侣 H1", category="音箱", price="399元/个")
+        self.assertFalse(self.lookup("语音伴侣 H1").verified)
+
+    def test_named_accessory_without_model_and_bundle(self):
+        self.add("磁吸手机支架", category="配件", price="45元/个")
+        self.assertTrue(self.lookup("磁吸手机支架").verified)
+        self.add("智能窗帘电机 C3（带传动箱）", category="窗帘电机", price="699元/套")
+        self.assertTrue(self.lookup("窗帘电机 C3").verified)
+        self.assertFalse(self.lookup("C3 传动箱").verified)
+
     def test_no_substring_with_missing_or_later_sku(self):
         for wrong, q in [("H1M", "H1"), ("M200", "M2"), ("FP2", "P2"), ("D200i", "D200"),
                          ("H100", "H1"), ("H1 Pro", "H1"), ("H1-M", "H1"), ("X1+", "X1"),

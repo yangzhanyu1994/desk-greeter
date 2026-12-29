@@ -283,6 +283,38 @@ class TestAqaraMcp(unittest.TestCase):
                 self.assertEqual(r_ok["scene_status"], "executed")
                 self.assertEqual(calls, 1)
 
+    def test_conversion_counts_distinct_linked_sessions_in_window(self):
+        with storage.GreeterStorage(":memory:") as st:
+            day = "2026-12-29"
+            first = st.create_session(started_at=day + "T09:00:00")["id"]
+            for _ in range(2):
+                st.add_lead(session_id=first, created_at=day + "T09:03:00")
+            self.assertEqual(aqara_mcp.build_daily_review(st, day)["conversion_rate"], 100.0)
+            st.create_session(started_at=day + "T10:00:00")
+            earlier = st.create_session(started_at="2026-12-28T23:59:00")["id"]
+            st.add_lead(session_id=earlier, created_at=day + "T00:01:00")
+            st.add_lead(created_at=day + "T12:00:00")
+            daily = aqara_mcp.build_daily_review(st, day)
+            self.assertEqual(daily["leads_count"], 4)
+            self.assertEqual(daily["converted_sessions"], 1)
+            self.assertEqual(daily["conversion_rate"], 50.0)
+            self.assertEqual(daily["unattributed_leads"], 2)
+            self.assertIn("50.0%", daily["report_text"])
+            for period in ("week", "month"):
+                review = aqara_mcp.build_period_review(st, period, day)
+                self.assertEqual(review["converted_sessions"], 2)
+                self.assertEqual(review["conversion_rate"], 66.7)
+
+    def test_unlinked_leads_do_not_manufacture_conversions(self):
+        with storage.GreeterStorage(":memory:") as st:
+            st.add_lead()
+            empty = aqara_mcp.build_daily_review(st)
+            self.assertEqual(empty["leads_count"], 1)
+            self.assertIsNone(empty["conversion_rate"])
+            self.assertNotIn("None%", empty["report_text"])
+            st.create_session()
+            self.assertEqual(aqara_mcp.build_daily_review(st)["conversion_rate"], 0.0)
+
     def test_period_review_day_week_month_persists_beyond_trace_limit(self) -> None:
         with storage.GreeterStorage(":memory:") as st:
             # 模拟跨日、跨周、跨月留资与持久化兴趣商品/缺口词
@@ -311,6 +343,8 @@ class TestAqaraMcp(unittest.TestCase):
                     "INSERT INTO leads (created_at, visitor_name, contact, intent, notified) VALUES (?, ?, ?, ?, ?)",
                     ("2026-12-05T09:10:00", "孙七", "13700003333", "智能门锁", 1),
                 )
+                # 三条留资分别由三次接待产生，无会话关联的历史记录另测。
+                st._conn.execute("UPDATE leads SET session_id=id")
                 st._conn.commit()
             st.record_product_metric("hot", "网关M200", date_str="2026-12-29", increment=3)
             st.record_product_metric("hot", "网关M200", date_str="2026-12-25", increment=4)

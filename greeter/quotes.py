@@ -90,22 +90,39 @@ def model_matches(query: str, item: Item) -> bool:
 
 
 _ACCESSORY_WORDS = (
-    "传动箱", "防水片", "底盒", "支架", "转接头", "电源适配器", "适配器", "电池盒", "装饰框", "配件", "安装板", "导轨", "延长线", "连接线", "感应线",
+    "传动箱", "防水片", "底盒", "底座", "支架", "转接头", "适配器", "电池盒", "装饰框",
+    "配件", "附件", "辅件", "安装板", "导轨", "延长线", "连接线", "感应线", "遥控器",
+    "保护套", "安装座", "充电座", "固定座", "背板", "挂架",
 )
 _HOST_CATEGORY_WORDS = (
     "电机", "主机", "门锁", "网关", "传感器", "开关", "插座", "旋钮", "射灯", "吸顶灯", "筒灯", "窗帘", "摄像头", "音箱", "语音伴侣",
 )
 
 
-def _is_accessory_mismatch(query: str, item: Item) -> bool:
-    """阻止把只命中传动箱/支架等配件的记录误报成主机或整机价格。"""
-    q_norm = norm(query)
-    if any(w in q_norm for w in _ACCESSORY_WORDS):
-        return False
-    name_norm = norm(item.get("name"))
-    has_accessory_name = any(w in name_norm for w in _ACCESSORY_WORDS)
-    asks_host_category = any(w in q_norm for w in _HOST_CATEGORY_WORDS)
-    return has_accessory_name and (asks_host_category or any(w not in name_norm for w in _HOST_CATEGORY_WORDS if w in q_norm))
+_INCLUDED_PART = re.compile(r"[（(【\[]\s*(?:含|附带|带|配有|含有|赠送)[^）)】\]]+[）)】\]]")
+
+
+def _parts(text: str) -> set[str]:
+    # “电机（带传动箱）”出售的是电机，不能被当作单卖的传动箱。
+    title = _INCLUDED_PART.sub("", norm(text))
+    return {w for w in _ACCESSORY_WORDS if w in title}
+
+
+def accessory_mismatch(query: str, item: Item) -> bool:
+    """只有明确问到相应配件，才能把它的价格交给顾客。类别也可标明配件身份。"""
+    asked = _parts(query)
+    name = _parts(item.get("name", ""))
+    category = _parts(item.get("category", ""))
+    if asked:
+        return not asked.issubset(name | category)
+    return bool(name or category)
+
+
+def _eligible(query: str, rows: list[Item]) -> list[Item]:
+    # 只有明确品名时才缩小范围。裸型号同时对应主机和配件，必须追问。
+    if not _parts(query) and not any(w in norm(query) for w in _HOST_CATEGORY_WORDS):
+        return rows
+    return [r for r in rows if not accessory_mismatch(query, r)]
 
 
 def is_unpriced(item: Item) -> bool:
@@ -171,6 +188,10 @@ def verify_quote(storage: Any, query: str, candidates: list[Item], *, visual: bo
             return blocked("fallback_not_found")
         if any(re.fullmatch(r"[a-z]|\d+", t) for t in required):
             return blocked("vague_clarify")
+    eligible = _eligible(query, candidates)
+    if not eligible:
+        return blocked("ambiguous_match", candidates)
+    candidates = eligible
     # 相同型号不同规格、同名不同价、多个可能商品，一律先澄清。
     if len(candidates) > 1:
         # 同名、同规格、同价且库存一致的重复记录允许合并。候选被截断时不假定全部等价。
@@ -189,12 +210,12 @@ def verify_quote(storage: Any, query: str, candidates: list[Item], *, visual: bo
     if codes:
         # 独立重查同型号全集，避免遗漏同码异品或两次读取之间新加的冲突项。
         fresh = storage.search_catalog(query, limit=5)
-        if fresh != checked or not model_matches(query, current):
+        if len(fresh) >= 5 or _eligible(query, fresh) != checked or not model_matches(query, current):
             return blocked("quote_changed")
+    if accessory_mismatch(query, current):
+        return blocked("ambiguous_match", checked)
     if is_unpriced(current):
         return blocked("fallback_unpriced", [current])
-    if _is_accessory_mismatch(query, current):
-        return blocked("fallback_not_found")
     name, price = current["name"], current["price"].strip()
     stock = current["stock_status"]
     speech = f"「{name}」店内标价{price}，目前{stock}。"

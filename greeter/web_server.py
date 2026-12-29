@@ -2882,7 +2882,11 @@ def _review_visual(storage: Any, rec: Dict[str, Any], message: str, rows: List[D
     if not identity.strip():
         return quotes.blocked("vague_clarify")
     if quotes.models(message) or quotes.terms(message):
-        return quotes.verify_quote(storage, identity + " " + message, rows)
+        quote = quotes.verify_quote(storage, identity + " " + message, rows)
+        # 识图结果中的“底座”等字样不能替代顾客口述的商品身份。
+        if quote.item and quotes.accessory_mismatch(message, quote.item):
+            return quotes.blocked("ambiguous_match", [quote.item])
+        return quote
     return quotes.verify_quote(storage, identity, rows, visual=True)
 
 
