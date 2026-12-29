@@ -734,9 +734,39 @@ class DeskGreeterApp:
 
         self._last_active_tick_ui = 0.0
         self._last_active_matched_key = ""
+        # 触屏点击「开始营业 / 闭店打烊」时，临时切换为专属口令核验 O5 配置，退出会话无条件还原
+        swapped_passphrase_cfg = False
+        if pending_shop_action in ("open_shop", "close_shop"):
+            try:
+                existing = o5_config_gen._load_json_dict(self.o5_config_path)
+                pass_cfg = o5_config_gen.build_passphrase_o5_config(
+                    action=pending_shop_action,
+                    settings=settings,
+                    existing_config=existing,
+                )
+                o5_config_gen.atomic_write_json(self.o5_config_path, pass_cfg)
+                swapped_passphrase_cfg = True
+                self._log(f"已临时切换 O5 为专属口令核验模式: action={pending_shop_action}")
+            except Exception as exc:
+                self._log(f"切换口令核验 O5 配置失败: {exc}")
+
         self.guard.mark_active()
         self._trace_session("o5_launch")
-        result = self.supervisor.run_session(trigger_type=trigger_type)
+        try:
+            result = self.supervisor.run_session(trigger_type=trigger_type)
+        finally:
+            if swapped_passphrase_cfg:
+                try:
+                    latest_settings = _read_settings(self.storage)
+                    o5_config_gen.safe_sync(
+                        active=False,
+                        settings=latest_settings,
+                        storage=self.storage,
+                        target_path=self.o5_config_path,
+                    )
+                    self._log("已还原完整门店导购 O5 配置。")
+                except Exception as exc:
+                    self._log(f"还原门店导购 O5 配置失败: {exc}")
         self._trace_session(f"o5_exit reason={result.end_reason} code={result.exit_code}")
         self.guard.begin_handoff_standby()
 
@@ -847,6 +877,8 @@ class DeskGreeterApp:
                             continue
                         if action == "shop_mode" and self.guard.request_manual_trigger("shop_mode_button", now):
                             was_pressed = True
+                            # 现读数据库最新营业状态，确保切成营业中后再次点击必触发闭店模式
+                            settings = _read_settings(self.storage)
                             cur_status = str(settings.get("shop_status") or settings.get("status_label") or "")
                             is_closed = "打烊" in cur_status
                             target_action = "open_shop" if is_closed else "close_shop"
@@ -855,13 +887,16 @@ class DeskGreeterApp:
                                 if is_closed
                                 else "请说店长口令，核验后开启闭店模式"
                             )
-                            self._log(f"用户点击屏幕营业/打烊按钮，请求口令核验: target={target_action}")
+                            self._log(f"用户点击屏幕营业/打烊按钮，请求口令核验: cur={cur_status} target={target_action}")
                             self._run_o5_session(
                                 "shop_mode_button",
                                 settings,
                                 welcome_override=prompt_wav,
                                 pending_shop_action=target_action,
                             )
+                            settings = _read_settings(self.storage)
+                            self._ui.show(self._disp, self._build_view_state(settings))
+                            last_ui_refresh = time.monotonic()
                             continue
                     was_pressed = bool(pressed)
 

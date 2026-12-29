@@ -915,6 +915,7 @@ def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
                 storage.update_settings({"shop_status": target_shop_status, "status_label": target_shop_status})
             else:
                 storage.set_setting("shop_status", target_shop_status)
+                storage.set_setting("status_label", target_shop_status)
             return True
         except Exception:
             return False

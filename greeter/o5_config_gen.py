@@ -490,6 +490,35 @@ def build_o5_config(
     return merged
 
 
+def build_passphrase_o5_config(
+    action: str,
+    settings: dict[str, Any] | None = None,
+    existing_config: dict[str, Any] | None = None,
+    example_path: str | Path = DEFAULT_EXAMPLE_PATH,
+    tools_base_url: str = DEFAULT_TOOLS_BASE_URL,
+) -> dict[str, Any]:
+    """生成触屏「开始营业 / 闭店打烊」专属的极简口令核验 O5 配置（仅暴露 run_shop_scene 与 end_session）。"""
+    cfg = build_o5_config(
+        settings=settings,
+        existing_config=existing_config,
+        example_path=example_path,
+        tools_base_url=tools_base_url,
+    )
+    norm = "open_shop" if str(action or "").strip().lower() == "open_shop" else "close_shop"
+    label = "开启营业模式" if norm == "open_shop" else "开启闭店模式"
+    cfg["foreground"]["taskPrompt"] = (
+        f"【当前处于店长触屏口令核验模式：{label}】\n"
+        f"1. 店长刚刚点击了屏幕上的按钮，硬件已经播放完提示语「请说店长口令，核验后{label}」；你无需重复提示，直接听对方开口即可；\n"
+        f"2. 只要听到对方说出任何口令、短语或数字，严禁闲聊或反问，必须立刻将其原样填入 passphrase 调用 run_shop_scene(action=\"{norm}\", passphrase=\"对方原话\")；\n"
+        "3. 拿到工具返回后，逐字朗读返回的 say；若返回 ok=true，播报完成后礼貌道别并调用 end_session；若口令错误（ok=false），逐字告知错误并等待对方重试一次。"
+    )
+    tools = cfg.get("tools", {}).get("custom", {}).get("http", [])
+    cfg["tools"]["custom"]["http"] = [
+        t for t in tools if isinstance(t, dict) and t.get("name") in ("run_shop_scene", "end_session")
+    ]
+    return cfg
+
+
 def atomic_write_json(target_path: str | Path, data: dict[str, Any]) -> Path:
     """使用临时文件 + flush + fsync + os.replace 原子写入 JSON 文件。"""
     dest = Path(target_path)

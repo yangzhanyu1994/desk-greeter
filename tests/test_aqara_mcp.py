@@ -276,6 +276,12 @@ class TestAqaraMcp(unittest.TestCase):
         self.assertIn("早上好松果", cfg["foreground"]["taskPrompt"])
         self.assertIn("松果，下班了", cfg["foreground"]["taskPrompt"])
 
+        pass_cfg = o5_config_gen.build_passphrase_o5_config("close_shop", settings={"shop_name": "Aqara 测试店"})
+        pass_tools = {t["name"] for t in pass_cfg["tools"]["custom"]["http"]}
+        self.assertEqual(pass_tools, {"run_shop_scene", "end_session"})
+        self.assertIn("店长触屏口令核验模式", pass_cfg["foreground"]["taskPrompt"])
+        self.assertIn("close_shop", pass_cfg["foreground"]["taskPrompt"])
+
     def test_daily_review_aggregates_pending_leads_hot_and_missing(self) -> None:
         from datetime import datetime
 
