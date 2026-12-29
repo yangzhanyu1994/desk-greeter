@@ -275,3 +275,8 @@ class QuoteTests(unittest.TestCase):
             self.assertEqual(multi["results"][2]["guardrail_flag"], "fallback_not_found")
             self.assertIn("网关 M200", multi["quote_text"])
             self.assertIn("智能隐形窗帘电机C200", multi["quote_text"])
+
+            # 包装盒带宣传副标题（如“智能家居控制中枢”）仍可精准核价，不误杀唯一型号
+            box_res = post("tools/lookup_catalog", query="网关 M200 智能家居控制中枢", from_vision=True)
+            self.assertTrue(box_res["quote_verified"])
+            self.assertIn("399元/个", box_res["quote_text"])

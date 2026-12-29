@@ -4221,6 +4221,7 @@ def _make_handler_class(ctx: WebAppContext):
                     t0 = time.monotonic()
                     body = self._read_json()
                     query = str(body.get("query") or "").strip()
+                    from_vision = bool(body.get("from_vision", False))
                     raw_queries = body.get("queries")
                     batch_queries: List[str] = []
                     seen_q: set[str] = set()
@@ -4271,7 +4272,7 @@ def _make_handler_class(ctx: WebAppContext):
                         stale = not updated or not ctx.lookup_current(lookup_seq, lookup_sid)
                         if not stale and last_verified_item is not None and callable(ctx.on_catalog_matched):
                             try:
-                                ctx.on_catalog_matched(last_verified_item)
+                                ctx.on_catalog_matched({**last_verified_item, "_from_vision": from_vision})
                             except Exception:
                                 pass
                         elapsed_ms = (time.monotonic() - t0) * 1000.0
@@ -4327,7 +4328,7 @@ def _make_handler_class(ctx: WebAppContext):
                                 pass
                         if callable(ctx.on_catalog_matched) and ctx.lookup_current(lookup_seq, lookup_sid):
                             try:
-                                ctx.on_catalog_matched(quote.item)
+                                ctx.on_catalog_matched({**quote.item, "_from_vision": from_vision})
                             except Exception:
                                 pass
                     elif query and quote.flag == "fallback_not_found" and hasattr(ctx.storage, "record_product_metric"):

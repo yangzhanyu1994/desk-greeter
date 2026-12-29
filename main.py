@@ -614,7 +614,9 @@ class DeskGreeterApp:
         self._flash_light(times=1, on_sec=duration_sec)
 
     def _handle_catalog_matched(self, item: dict[str, Any]) -> None:
-        """O5 识别并命中商品时：后台异步闪光灯闪烁两次，不阻塞 HTTP 工具返回。"""
+        """仅在摄像头视觉举物识别命中商品时异步闪灯两次；纯语音问价不闪灯。"""
+        if not item.get("_from_vision"):
+            return
         threading.Thread(
             target=self._flash_light,
             kwargs={"times": 2, "on_sec": 0.14, "off_sec": 0.12},
