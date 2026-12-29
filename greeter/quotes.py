@@ -76,6 +76,12 @@ def terms(query: str) -> list[str]:
             if t not in ("的", "智能", "产品", "型号", "款", "有")]
 
 
+_COLOR_WORDS = frozenset(
+    {"黑色", "白色", "灰色", "银色", "金色", "蓝色", "绿色", "红色", "粉色", "浅灰", "深灰", "曜石黑", "象牙白", "香槟金", "星耀灰"}
+)
+_COLOR_SPEC_PREFIX = re.compile(r"^规格[：:]\s*[^；;]+[；;]?\s*")
+
+
 def model_matches(query: str, item: Item) -> bool:
     codes = models(query)
     if len(codes) != 1 or codes != item_models(item):
@@ -83,11 +89,14 @@ def model_matches(query: str, item: Item) -> bool:
     name = norm(item.get("name"))
     # 标题中已有品名时不允许从别名补上另一个品类（例如兼容配件的名称）。
     identity = name if terms(name) else name + " " + norm(item.get("aliases"))
-    # 同一型号跨品类复用。所有给出的品名/规格均需有证据，不能仅因 H1 相同而命中。
-    return all(
-        bool(re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", identity)) if t.isascii() else t in identity
-        for t in terms(query)
-    )
+    color_hay = identity + " " + norm(item.get("aliases")) + " " + norm(item.get("highlights"))
+    # 同一型号跨品类复用。所有给出的品名/规格均需有证据；纯颜色词允许核对别名/规格中的颜色。
+    for t in terms(query):
+        hay = color_hay if t in _COLOR_WORDS else identity
+        matched = bool(re.search(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", hay)) if t.isascii() else (t in hay)
+        if not matched:
+            return False
+    return True
 
 
 _ACCESSORY_WORDS = (
@@ -110,7 +119,7 @@ def _parts(text: str) -> set[str]:
 
 
 _SPEC_WORDS = (
-    "零火", "单火", "贴墙", "单键", "双键", "三键", "四键", "六键", "黑色", "白色", "灰色", "银色", "金色", "pro", "plus", "max", "mini", "ultra",
+    "零火", "单火", "贴墙", "单键", "双键", "三键", "四键", "六键", "pro", "plus", "max", "mini", "ultra",
 )
 
 
@@ -218,9 +227,17 @@ def verify_quote(storage: Any, query: str, candidates: list[Item], *, visual: bo
     candidates = eligible
     # 相同型号不同规格、同名不同价、多个可能商品，一律先澄清。
     if len(candidates) > 1:
-        # 同名、同规格、同价且库存一致的重复记录允许合并。候选被截断时不假定全部等价。
-        identities = {(norm(r["name"]), r["price"], r["stock_status"], r["highlights"], r["category"])
-                      for r in candidates}
+        # 同名、同品类、同价、同库存且仅颜色不同（如语音伴侣H1 黑色/白色同价299元）允许合并直接报价。
+        identities = {
+            (
+                norm(r["name"]),
+                r["price"],
+                r["stock_status"],
+                _COLOR_SPEC_PREFIX.sub("", norm(r["highlights"])),
+                r["category"],
+            )
+            for r in candidates
+        }
         if len(candidates) >= 5 or len(identities) != 1:
             return blocked("ambiguous_match", candidates)
     fields = ("id", "name", "aliases", "category", "price", "stock_status", "highlights", "updated_at")

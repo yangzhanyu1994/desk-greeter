@@ -288,3 +288,13 @@ class QuoteTests(unittest.TestCase):
             # 存在明确品类冲突时严禁借唯一型号回退（如拿“墙壁开关 M200”套“网关 M200”）
             conflict_res = post("tools/lookup_catalog", query="墙壁开关 M200", from_vision=True)
             self.assertFalse(conflict_res["quote_verified"])
+
+            # 同款同价仅不同颜色（如语音伴侣H1 黑色/白色均 299元/个）不追问颜色，直接报真价；带颜色问也能命中
+            st.add_catalog_item("语音伴侣H1", aliases="黑色", category="无线遥控类", price="299元/个", highlights="规格：黑色；无线遥控器")
+            st.add_catalog_item("语音伴侣H1", aliases="白色", category="无线遥控类", price="299元/个", highlights="规格：白色；无线遥控器")
+            h1_plain = post("tools/lookup_catalog", query="语音伴侣 H1", from_vision=True)
+            self.assertTrue(h1_plain["quote_verified"])
+            self.assertIn("299元/个", h1_plain["quote_text"])
+            h1_black = post("tools/lookup_catalog", query="语音伴侣 H1 黑色", from_vision=True)
+            self.assertTrue(h1_black["quote_verified"])
+            self.assertIn("299元/个", h1_black["quote_text"])
