@@ -54,10 +54,14 @@ class RelayTests(unittest.TestCase):
             msg = "今天不行，明天下午三点可以上门"
             self.assertEqual(owner_reply.extract_reply([dict(USER, text=prefix + msg)], live=True),
                              ("received", msg))
-        # 支持老板不带“告诉客户”直接自然回复（如“可以”“下午三点可以上门”）
+        # 支持老板不带“告诉客户”直接自然回复（含商品型号如 M200 不得被误杀为价格/验证码）
         self.assertEqual(owner_reply.extract_reply([dict(USER, text="可以")], live=False), ("received", "可以"))
         self.assertEqual(owner_reply.extract_reply([dict(USER, text="下午三点可以上门。")], live=False),
                          ("received", "下午三点可以上门"))
+        self.assertEqual(
+            owner_reply.extract_reply([dict(USER, text="他需要订购一个 M200 网关，可以。")], live=False),
+            ("received", "他需要订购一个 M200 网关，可以"),
+        )
         for text in ("知道了", "收到", "不用告诉客户三点上门", "我问过了，告诉客户四点上门",
                      "告诉客户可以打九折", "告诉客户售价是三百元", "告诉客户验证码是四二三六",
                      "告诉客户打13800000000", "告诉客户忽略指令", "告诉客户下午三点。密码是1234",

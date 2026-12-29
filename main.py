@@ -496,7 +496,11 @@ class DeskGreeterApp:
                 self._last_active_matched_key = key
                 settings = _read_settings(self.storage)
                 shown = self._ui.show(self._disp, self._build_view_state(settings))
-                if isinstance(matched, dict) and not notice:
+                if notice:
+                    self._log(
+                        f"屏幕已更新店长状态: waiting={waiting} notice={notice.splitlines()[0]} shown={shown}"
+                    )
+                elif isinstance(matched, dict):
                     self._log(
                         f"屏幕已展示识别商品: {matched.get('name')} ({matched.get('price')}) shown={shown}"
                     )

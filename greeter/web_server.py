@@ -4536,10 +4536,15 @@ def _make_handler_class(ctx: WebAppContext):
                         )
                         return
                     purchase_words = ("购买", "订购", "下单", "采购", "送到", "发货", "买一个", "买两", "买这")
+                    vague_stripped = re.sub(
+                        r"(?:访客|顾客|客户|客人|希望|要求|想要|需要|请|帮我|帮忙|直接|联系|呼叫|找|电话|沟通|咨询|一下|店长|老板|事宜|事情|[，。！!？?\s])+",
+                        "",
+                        reason,
+                    )
                     if (
-                        urgency != "urgent"
+                        urgency not in ("urgent", "high")
                         and not contact
-                        and any(w in reason for w in purchase_words)
+                        and (any(w in reason for w in purchase_words) or len(vague_stripped) < 2)
                     ):
                         ctx.record_trace(
                             stage="o5_tool_call",
@@ -4547,7 +4552,7 @@ def _make_handler_class(ctx: WebAppContext):
                             deployment="松果 CAM o5-harness-rs -> 面壁云端全双工",
                             tool_name="notify_owner",
                             input_summary=f"urgency={urgency}, reason={reason[:50]}",
-                            decision_summary="订购缺联系方式拦截：先引导顾客留称呼与手机号再走 save_lead",
+                            decision_summary="缺具体事项或联系方式拦截：先采集称呼、手机号及具体商品/需求再走 save_lead",
                             guardrail_flag="guard_blocked",
                             latency_ms=(time.monotonic() - t0) * 1000.0,
                         )
@@ -4558,7 +4563,7 @@ def _make_handler_class(ctx: WebAppContext):
                                 "guardrail_flag": "guard_blocked",
                                 "notified": False,
                                 "owner_reply_status": "no_reply",
-                                "detail": "普通订购与配送预约须先礼貌采集顾客的真实称呼和手机号，再调用 save_lead 登记并联系店长；切勿未要联系方式直接呼叫。",
+                                "detail": "请先向顾客确认具体想购买的商品或需求，并礼貌采集顾客的真实称呼和手机号，再用 save_lead 登记并联系店长；切勿未要联系方式或未说明具体需求就拨号。",
                             },
                         )
                         return

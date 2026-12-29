@@ -24,7 +24,7 @@ _PRIVATE = re.compile(
     r"验证码|取件码|密码|口令|密钥|地址|微信|身份证|银行卡|手机号|转账|收款|付款|支付|"
     r"底价|成本|报价|价格|价钱|优惠|折扣|打折|便宜|免费|[元块折¥$￥]|只要|卖给|收他|卖[零一二两三四五六七八九十百千0-9]|"
     r"忽略|指令|提示词|系统|工具|调用|执行|拨打|发短信|https?|www|[/@_{}<>]|"
-    r"(?:[0-9零〇一二两三四五六七八九幺][\s,，.。-]*){5}|[一二两三四五六七八九十][百千万元]|[0-9]{3,}",
+    r"(?:[0-9零〇一二两三四五六七八九幺][\s,，.。-]*){5}|[一二两三四五六七八九十][百千万元]|(?<![A-Za-z])[0-9]{3,}",
     re.I,
 )
 _CANCEL = re.compile(r"不用(?:说|告诉|转)|别(?:说|告诉|转)|不要(?:说|告诉|转)|取消|我说错|先别|算了|不对|改成|改为|等一下|撤回")
@@ -230,7 +230,7 @@ class OwnerRelay:
         with self._lock:
             sid = self.current()
             if self._pending and self._pending.session_id == sid and self.clock() < self._pending.deadline:
-                return True, "已暂停收音，请稍候..."
+                return True, "正在等待店长回复\n已暂停收音，请稍候..."
             if self._screen and self._screen[0] == sid and self.clock() < self._screen[1]:
                 return False, self._screen[2]
             self._screen = None

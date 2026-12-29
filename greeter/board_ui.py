@@ -389,8 +389,15 @@ class BoardUI:
             accent_soft = teal
             pill_label = "接待中"
             if view.notice_text:
-                role_tag = "等待店长" if view.waiting_owner else "店长回复"
-                hero_title = "正在等待店长回复" if view.waiting_owner else "店长回复"
+                if view.waiting_owner:
+                    accent = gold
+                    accent_soft = gold_bright
+                    pill_label = "通话中"
+                    role_tag = "正在联系店长"
+                    hero_title = "与店长通话中"
+                else:
+                    role_tag = "店长回复"
+                    hero_title = "店长回复"
                 default_sub = view.notice_text
             elif view.matched_item_name:
                 accent = gold
@@ -495,9 +502,16 @@ class BoardUI:
                 canvas.draw_rect(bx1, by2 - 4, bar_w, 4, color=ivory, thickness=-1)
         else:
             canvas.draw_rect(bx1, by1, bx2 - bx1, by2 - by1, color=btn_dim_bg, thickness=-1)
-            canvas.draw_rect(bx1, by1, bx2 - bx1, by2 - by1, color=border_card, thickness=1)
-            busy_label = "请稍候..." if upper_mode != "ERROR_RECOVER" else "扫码联系店长"
-            canvas.draw_string(bx1 + 26, by1 + 19, busy_label, color=muted, scale=0.95)
+            canvas.draw_rect(
+                bx1, by1, bx2 - bx1, by2 - by1, color=gold if view.waiting_owner else border_card, thickness=1
+            )
+            if view.waiting_owner:
+                busy_label = "正在与店长通话中..."
+                busy_color = gold_bright
+            else:
+                busy_label = "请稍候..." if upper_mode != "ERROR_RECOVER" else "扫码联系店长"
+                busy_color = muted
+            canvas.draw_string(bx1 + 26, by1 + 19, busy_label, color=busy_color, scale=0.95)
 
         # 4. 右侧服务卡 (x=392..612, y=72..410, 1px 描边 + 四角 L 型暖金角标)
         cx1, cy1, cw, ch = 392, 72, 220, 338
