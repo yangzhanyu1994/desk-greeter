@@ -421,11 +421,11 @@ class TestO5ConfigGen(unittest.TestCase):
         self.assertIn("严禁猜测", prompt)
 
         tools = cfg["tools"]["custom"]["http"]
-        self.assertEqual(len(tools), 5)
+        self.assertEqual(len(tools), 6)
         names = {t["name"] for t in tools}
         self.assertEqual(
             names,
-            {"lookup_catalog", "get_shop_info", "save_lead", "notify_owner", "end_session"},
+            {"lookup_catalog", "get_shop_info", "save_lead", "notify_owner", "end_session", "run_shop_scene"},
         )
         tool_by_name = {t["name"]: t for t in tools}
         for tool in tools:

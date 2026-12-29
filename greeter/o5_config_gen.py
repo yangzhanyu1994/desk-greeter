@@ -191,6 +191,12 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
             "不得把已拨号、已留资说成店长已同意或预约成功。\n"
             "- 严禁仅因为完成了一次商品查价就调用 end_session！查完价必须把价格和卖点完整告诉顾客并继续等待顾客下一句话；只有在顾客亲口明确说“再见 / 拜拜 / 先走了 / 不看了 / 谢谢不需要了”时，才先说一句简短送客语再调用 end_session。"
         ),
+        (
+            "【Aqara 门店开店 / 闭店场景（仅店长口令触发）】\n"
+            "- 只有听到店长明确说“早上好松果，准备开始营业”或“开店营业”时，才调用 run_shop_scene(action=\"open_shop\")，启动开店场景并将门店切换为营业中；\n"
+            "- 只有听到店长明确说“松果，下班了”“准备闭店”或“开始打烊”时，才调用 run_shop_scene(action=\"close_shop\")，启动闭店场景（关闭全屋灯光、摄像头安防就位）并将门店切换为已打烊；\n"
+            "- 普通顾客问价或闲聊时严禁调用 run_shop_scene；收到结果后严格按返回的 say 如实告知，未配置或触发失败时严禁谎称“已开灯 / 已关灯 / 安防已就位”。"
+        ),
     ]
     if faq_block:
         sections.append(f"【常见问题参考】\n{faq_block}")
@@ -312,6 +318,26 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
                     }
                 },
                 "required": ["summary"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "run_shop_scene",
+            "description": "仅在店长明确说出“早上好松果，准备开始营业”（open_shop）或“松果，下班了”（close_shop）时调用，通过 Aqara MCP 触发已绑定的开店/闭店白名单场景并切换门店营业状态。严禁用于普通顾客对话。",
+            "url": f"{prefix}/run_shop_scene",
+            "foreground": True,
+            "background": False,
+            "timeoutSeconds": 15,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["open_shop", "close_shop"],
+                        "description": "open_shop=开店营业，close_shop=闭店下班（关灯并启用摄像头安防）",
+                    }
+                },
+                "required": ["action"],
                 "additionalProperties": False,
             },
         },

@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
-from greeter import ocr_importer, owner_reply, quotes, storage as storage_mod
+from greeter import aqara_mcp, ocr_importer, owner_reply, quotes, storage as storage_mod
 
 DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8088
@@ -931,6 +931,47 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="actions">
         <button class="btn btn-primary" id="btnSaveShop">保存店铺设置并同步</button>
       </div>
+    </div>
+
+    <div class="card">
+      <h2>Aqara 门店场景 MCP（开店营业 / 闭店安防）</h2>
+      <div class="hint" style="margin-top:0;margin-bottom:10px;">
+        仅开放白名单两个场景：喊「早上好松果，准备开始营业」触发开店场景；喊「松果，下班了」触发闭店场景（关闭全屋灯光、摄像头安防就位）。Token 仅保存在板端私有 <code>data/aqara_mcp.json</code>，永不回显。
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="aqaraMcpUrl">Aqara MCP 地址（HTTPS）</label>
+          <input id="aqaraMcpUrl" type="text" placeholder="https://.../mcp">
+        </div>
+        <div class="field">
+          <label for="aqaraMcpToken">Bearer Token（留空保持原值）</label>
+          <input id="aqaraMcpToken" type="password" placeholder="仅在本机输入，保存后不回显">
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="aqaraOpenScene">开店场景（open_shop）</label>
+          <input id="aqaraOpenScene" type="text" placeholder="场景 ID（可点击下方拉取）">
+        </div>
+        <div class="field">
+          <label for="aqaraCloseScene">闭店场景（close_shop）</label>
+          <input id="aqaraCloseScene" type="text" placeholder="场景 ID（关灯+摄像头安防）">
+        </div>
+      </div>
+      <div class="field">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="aqaraEnabled">
+          <span>启用 Aqara MCP 开店 / 闭店场景联动</span>
+        </label>
+        <div class="hint" id="aqaraStatusHint">状态：加载中...</div>
+      </div>
+      <div class="actions" style="flex-wrap:wrap;gap:8px;">
+        <button type="button" class="btn btn-primary" id="btnSaveAqara">保存场景配置</button>
+        <button type="button" class="btn" id="btnFetchAqaraScenes">拉取场景列表</button>
+        <button type="button" class="btn" id="btnTestAqaraOpen">测试开店</button>
+        <button type="button" class="btn" id="btnTestAqaraClose">测试闭店</button>
+      </div>
+      <div class="hint" id="aqaraSceneListBox" style="margin-top:8px;"></div>
     </div>
 
     <div class="card">
@@ -2257,6 +2298,72 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       });
     }
 
+    function loadAqaraStatus() {
+      if (!$('aqaraStatusHint')) return;
+      apiJson('/api/aqara/status').then(function(res) {
+        var st = res.aqara || {};
+        if ($('aqaraEnabled')) $('aqaraEnabled').checked = !!st.enabled;
+        if ($('aqaraOpenScene') && st.open_scene_id) $('aqaraOpenScene').value = st.open_scene_id;
+        if ($('aqaraCloseScene') && st.close_scene_id) $('aqaraCloseScene').value = st.close_scene_id;
+        var parts = [];
+        parts.push(st.enabled ? '已启用' : '未启用');
+        parts.push(st.has_mcp_url ? ('端点 ' + (st.mcp_url_masked || '已配置')) : '未填地址');
+        parts.push(st.has_token ? 'Token 已保存' : '未配置 Token');
+        $('aqaraStatusHint').textContent = '状态：' + parts.join(' · ');
+      }).catch(function() {});
+    }
+
+    if ($('btnSaveAqara')) {
+      $('btnSaveAqara').addEventListener('click', function() {
+        var payload = {
+          enabled: !!($('aqaraEnabled') && $('aqaraEnabled').checked),
+          mcp_url: $('aqaraMcpUrl').value.trim(),
+          token: $('aqaraMcpToken').value.trim(),
+          open_scene_id: $('aqaraOpenScene').value.trim(),
+          close_scene_id: $('aqaraCloseScene').value.trim()
+        };
+        if (!payload.mcp_url) delete payload.mcp_url;
+        apiJson('/api/aqara/config', { method: 'POST', body: JSON.stringify(payload) })
+          .then(function() {
+            $('aqaraMcpToken').value = '';
+            showToast('Aqara 场景配置已保存', 'ok');
+            loadAqaraStatus();
+          })
+          .catch(function(e) { showToast(e.message, 'err'); });
+      });
+    }
+    if ($('btnFetchAqaraScenes')) {
+      $('btnFetchAqaraScenes').addEventListener('click', function() {
+        apiJson('/api/aqara/scenes', { method: 'POST', body: '{}' })
+          .then(function(res) {
+            var scenes = res.scenes || [];
+            var box = $('aqaraSceneListBox');
+            if (!scenes.length) {
+              box.textContent = '未拉取到场景，请确认门店家庭与 Token 权限。';
+              return;
+            }
+            box.textContent = '已拉取场景：' + scenes.map(function(s) { return s.name + ' (' + s.id + ')'; }).join('；');
+            showToast('已拉取 ' + scenes.length + ' 个场景', 'ok');
+          })
+          .catch(function(e) { showToast(e.message, 'err'); });
+      });
+    }
+    if ($('btnTestAqaraOpen')) {
+      $('btnTestAqaraOpen').addEventListener('click', function() {
+        apiJson('/api/aqara/test', { method: 'POST', body: JSON.stringify({ action: 'open_shop' }) })
+          .then(function(res) { showToast(res.say || '已触发开店测试', res.ok ? 'ok' : 'err'); loadState(); })
+          .catch(function(e) { showToast(e.message, 'err'); });
+      });
+    }
+    if ($('btnTestAqaraClose')) {
+      $('btnTestAqaraClose').addEventListener('click', function() {
+        apiJson('/api/aqara/test', { method: 'POST', body: JSON.stringify({ action: 'close_shop' }) })
+          .then(function(res) { showToast(res.say || '已触发闭店测试', res.ok ? 'ok' : 'err'); loadState(); })
+          .catch(function(e) { showToast(e.message, 'err'); });
+      });
+    }
+    loadAqaraStatus();
+
     loadState();
   }
 
@@ -3404,6 +3511,14 @@ def _make_handler_class(ctx: WebAppContext):
                     )
                     return
 
+                if path == "/api/aqara/status":
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "aqara": aqara_mcp.get_public_aqara_status(cfg_path)},
+                    )
+                    return
+
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "接口不存在"})
             except Exception as exc:
                 self._handle_error(exc)
@@ -4068,6 +4183,89 @@ def _make_handler_class(ctx: WebAppContext):
                         HTTPStatus.OK,
                         {"ok": ok, "channel": ch, "detail": detail, **ctx.current_reply(sid, relay)},
                     )
+                    return
+
+                if path == "/api/tools/run_shop_scene":
+                    t0 = time.monotonic()
+                    body = self._read_json()
+                    action = str(body.get("action") or "").strip().lower()
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    res = aqara_mcp.run_shop_scene(ctx.storage, action, config_path=cfg_path)
+                    flag = "ok" if res.get("ok") else str(res.get("scene_status") or "error")
+                    ctx.record_trace(
+                        stage="o5_tool_call",
+                        model_name="MiniCPM-o-5.0",
+                        deployment="松果 CAM o5-harness-rs -> Aqara MCP",
+                        tool_name="run_shop_scene",
+                        input_summary=f"action={action}",
+                        decision_summary=str(res.get("say") or "")[:200],
+                        guardrail_flag=flag,
+                        latency_ms=(time.monotonic() - t0) * 1000.0,
+                        detail={
+                            "action": action,
+                            "scene_status": res.get("scene_status"),
+                            "shop_status": res.get("shop_status"),
+                        },
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path == "/api/aqara/config":
+                    body = self._read_json()
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    aqara_mcp.save_aqara_config(body, config_path=cfg_path)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {"ok": True, "aqara": aqara_mcp.get_public_aqara_status(cfg_path)},
+                    )
+                    return
+
+                if path == "/api/aqara/scenes":
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    cfg = aqara_mcp.load_aqara_config(cfg_path)
+                    if not cfg.get("mcp_url") or not cfg.get("token"):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": "请先保存 Aqara MCP 地址与 Token"},
+                        )
+                        return
+                    client = aqara_mcp.AqaraMcpClient(
+                        mcp_url=str(cfg["mcp_url"]),
+                        token=str(cfg["token"]),
+                    )
+                    scenes, tool_name, id_param = client.list_scenes()
+                    aqara_mcp.save_aqara_config(
+                        {"scene_tool_name": tool_name, "scene_id_param": id_param},
+                        config_path=cfg_path,
+                    )
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "scenes": scenes,
+                            "scene_tool_name": tool_name,
+                            "scene_id_param": id_param,
+                        },
+                    )
+                    return
+
+                if path == "/api/aqara/test":
+                    t0 = time.monotonic()
+                    body = self._read_json()
+                    action = str(body.get("action") or "").strip().lower()
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    res = aqara_mcp.run_shop_scene(ctx.storage, action, config_path=cfg_path)
+                    ctx.record_trace(
+                        stage="admin_aqara_test",
+                        model_name="Aqara-MCP",
+                        deployment="管理台手动测试 -> Aqara MCP",
+                        tool_name="run_shop_scene",
+                        input_summary=f"action={action}",
+                        decision_summary=str(res.get("say") or "")[:200],
+                        guardrail_flag="ok" if res.get("ok") else str(res.get("scene_status") or "error"),
+                        latency_ms=(time.monotonic() - t0) * 1000.0,
+                    )
+                    self._send_json(HTTPStatus.OK, res)
                     return
 
                 if path == "/api/tools/end_session":
