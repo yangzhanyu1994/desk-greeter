@@ -965,12 +965,18 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       </div>
       <div class="row-2">
         <div class="field">
-          <label for="aqaraOpenScene">开店场景（open_shop）</label>
-          <input id="aqaraOpenScene" type="text" placeholder="场景 ID（可点击下方拉取）">
+          <label for="aqaraOpenSceneSelect">开店场景（open_shop · 下拉选择或手填 ID）</label>
+          <select id="aqaraOpenSceneSelect" style="margin-bottom:6px;">
+            <option value="">-- 拉取场景后从此处选择开店场景 --</option>
+          </select>
+          <input id="aqaraOpenScene" type="text" placeholder="场景 ID（选中下拉框自动填入）">
         </div>
         <div class="field">
-          <label for="aqaraCloseScene">闭店场景（close_shop）</label>
-          <input id="aqaraCloseScene" type="text" placeholder="场景 ID（关灯+摄像头安防）">
+          <label for="aqaraCloseSceneSelect">闭店场景（close_shop · 下拉选择或手填 ID）</label>
+          <select id="aqaraCloseSceneSelect" style="margin-bottom:6px;">
+            <option value="">-- 拉取场景后从此处选择闭店场景 --</option>
+          </select>
+          <input id="aqaraCloseScene" type="text" placeholder="场景 ID（先仅绑独立展示灯，隔离安防）">
         </div>
       </div>
       <div class="field">
@@ -994,10 +1000,13 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       </div>
       <div class="row-2">
         <div class="field">
-          <label for="aqaraHomeName">多家庭切换（可选，仅多家庭账号手动指定门店家庭名）</label>
-          <input id="aqaraHomeName" type="text" placeholder="输入门店所属 Aqara 家庭名称">
+          <label for="aqaraHomeSelect">门店家庭选择（多家庭账号请先拉取并手动切换）</label>
+          <select id="aqaraHomeSelect">
+            <option value="">-- 请先点击右侧「拉取家庭列表」 --</option>
+          </select>
         </div>
-        <div class="field" style="display:flex;align-items:flex-end;">
+        <div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn" id="btnFetchAqaraHomes">拉取家庭列表</button>
           <button type="button" class="btn" id="btnSwitchAqaraHome">切换门店家庭</button>
         </div>
       </div>
@@ -2339,6 +2348,81 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       });
     }
 
+    var aqaraScenesCache = [];
+    function fillSceneSelects(scenes) {
+      aqaraScenesCache = scenes || [];
+      var pairs = [
+        ['aqaraOpenSceneSelect', 'aqaraOpenScene', '-- 选择开店场景 --'],
+        ['aqaraCloseSceneSelect', 'aqaraCloseScene', '-- 选择闭店场景 --']
+      ];
+      for (var p = 0; p < pairs.length; p++) {
+        var sel = $(pairs[p][0]);
+        var inp = $(pairs[p][1]);
+        if (!sel) continue;
+        var cur = inp ? inp.value.trim() : '';
+        var opts = '<option value="">' + pairs[p][2] + '</option>';
+        for (var i = 0; i < aqaraScenesCache.length; i++) {
+          var s = aqaraScenesCache[i];
+          var selected = cur && cur === s.id ? ' selected' : '';
+          opts += '<option value="' + escapeHtml(s.id) + '" data-name="' + escapeHtml(s.name) + '"' + selected + '>' +
+            escapeHtml(s.name) + ' (' + escapeHtml(s.id) + ')</option>';
+        }
+        sel.innerHTML = opts;
+      }
+    }
+    if ($('aqaraOpenSceneSelect')) {
+      $('aqaraOpenSceneSelect').addEventListener('change', function() {
+        if (this.value && $('aqaraOpenScene')) $('aqaraOpenScene').value = this.value;
+      });
+    }
+    if ($('aqaraCloseSceneSelect')) {
+      $('aqaraCloseSceneSelect').addEventListener('change', function() {
+        if (this.value && $('aqaraCloseScene')) $('aqaraCloseScene').value = this.value;
+      });
+    }
+
+    function sceneNameById(id) {
+      for (var i = 0; i < aqaraScenesCache.length; i++) {
+        if (aqaraScenesCache[i].id === id) return aqaraScenesCache[i].name || '';
+      }
+      return '';
+    }
+
+    function fetchAqaraScenesList() {
+      return apiJson('/api/aqara/scenes', { method: 'POST', body: '{}' })
+        .then(function(res) {
+          var scenes = res.scenes || [];
+          var box = $('aqaraSceneListBox');
+          fillSceneSelects(scenes);
+          if (!scenes.length) {
+            box.textContent = '未拉取到场景，请确认门店家庭与 Token 权限。';
+            return;
+          }
+          box.textContent = '已拉取 ' + scenes.length + ' 个场景，请在上方开店 / 闭店下拉框直接选择后点击「保存场景配置」。';
+          showToast('已拉取 ' + scenes.length + ' 个场景', 'ok');
+        })
+        .catch(function(e) { showToast(e.message, 'err'); });
+    }
+
+    function fetchAqaraHomesList(silent) {
+      return apiJson('/api/aqara/homes', { method: 'POST', body: '{}' })
+        .then(function(res) {
+          var homes = res.homes || [];
+          var sel = $('aqaraHomeSelect');
+          if (sel) {
+            var opts = '<option value="">-- 请选择门店家庭 (' + homes.length + ') --</option>';
+            for (var i = 0; i < homes.length; i++) {
+              opts += '<option value="' + escapeHtml(homes[i].name) + '">' + escapeHtml(homes[i].name) + '</option>';
+            }
+            sel.innerHTML = opts;
+          }
+          if (!silent) {
+            showToast(homes.length ? ('已拉取 ' + homes.length + ' 个家庭，请选择后点击「切换门店家庭」') : '未拉取到家庭列表', homes.length ? 'ok' : 'err');
+          }
+        })
+        .catch(function(e) { if (!silent) showToast(e.message, 'err'); });
+    }
+
     function loadAqaraStatus() {
       if (!$('aqaraStatusHint')) return;
       apiJson('/api/aqara/status').then(function(res) {
@@ -2354,11 +2438,16 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         parts.push(st.has_mcp_url ? ('端点 ' + (st.mcp_url_masked || '已配置')) : '未填地址');
         parts.push(st.has_token ? 'Token 已保存' : '未配置 Token');
         $('aqaraStatusHint').textContent = '状态：' + parts.join(' · ');
+        if (st.has_mcp_url && st.has_token) {
+          fetchAqaraHomesList(true);
+        }
       }).catch(function() {});
     }
 
     if ($('btnSaveAqara')) {
       $('btnSaveAqara').addEventListener('click', function() {
+        var openId = $('aqaraOpenScene').value.trim();
+        var closeId = $('aqaraCloseScene').value.trim();
         var payload = {
           enabled: !!($('aqaraEnabled') && $('aqaraEnabled').checked),
           allow_voice_control: !!($('aqaraAllowVoice') && $('aqaraAllowVoice').checked),
@@ -2366,10 +2455,14 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           clear_passphrase: !!($('aqaraClearPassphrase') && $('aqaraClearPassphrase').checked),
           mcp_url: $('aqaraMcpUrl').value.trim(),
           token: $('aqaraMcpToken').value.trim(),
-          open_scene_id: $('aqaraOpenScene').value.trim(),
-          close_scene_id: $('aqaraCloseScene').value.trim()
+          open_scene_id: openId,
+          open_scene_name: sceneNameById(openId),
+          close_scene_id: closeId,
+          close_scene_name: sceneNameById(closeId)
         };
         if (!payload.mcp_url) delete payload.mcp_url;
+        if (!payload.open_scene_name) delete payload.open_scene_name;
+        if (!payload.close_scene_name) delete payload.close_scene_name;
         apiJson('/api/aqara/config', { method: 'POST', body: JSON.stringify(payload) })
           .then(function() {
             $('aqaraMcpToken').value = '';
@@ -2381,32 +2474,23 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           .catch(function(e) { showToast(e.message, 'err'); });
       });
     }
+    if ($('btnFetchAqaraHomes')) {
+      $('btnFetchAqaraHomes').addEventListener('click', function() { fetchAqaraHomesList(false); });
+    }
     if ($('btnSwitchAqaraHome')) {
       $('btnSwitchAqaraHome').addEventListener('click', function() {
-        var home = $('aqaraHomeName') ? $('aqaraHomeName').value.trim() : '';
-        if (!home) { showToast('请先输入要切换的门店家庭名称', 'err'); return; }
+        var home = $('aqaraHomeSelect') ? $('aqaraHomeSelect').value.trim() : '';
+        if (!home) { showToast('请先从下拉框选择门店家庭', 'err'); return; }
         apiJson('/api/aqara/switch_home', { method: 'POST', body: JSON.stringify({ home: home }) })
           .then(function() {
-            showToast('已切换门店家庭，请点击「拉取场景列表」', 'ok');
+            showToast('已切换门店家庭，正在自动拉取场景列表...', 'ok');
+            return fetchAqaraScenesList();
           })
           .catch(function(e) { showToast(e.message, 'err'); });
       });
     }
     if ($('btnFetchAqaraScenes')) {
-      $('btnFetchAqaraScenes').addEventListener('click', function() {
-        apiJson('/api/aqara/scenes', { method: 'POST', body: '{}' })
-          .then(function(res) {
-            var scenes = res.scenes || [];
-            var box = $('aqaraSceneListBox');
-            if (!scenes.length) {
-              box.textContent = '未拉取到场景，请确认门店家庭与 Token 权限。';
-              return;
-            }
-            box.textContent = '已拉取场景：' + scenes.map(function(s) { return s.name + ' (' + s.id + ')'; }).join('；');
-            showToast('已拉取 ' + scenes.length + ' 个场景', 'ok');
-          })
-          .catch(function(e) { showToast(e.message, 'err'); });
-      });
+      $('btnFetchAqaraScenes').addEventListener('click', fetchAqaraScenesList);
     }
     function previewShop(action) {
       var open = $('btnTestAqaraOpen'), close = $('btnTestAqaraClose');
@@ -4673,6 +4757,26 @@ def _make_handler_class(ctx: WebAppContext):
                         HTTPStatus.OK,
                         {"ok": True, "aqara": aqara_mcp.get_public_aqara_status(cfg_path)},
                     )
+                    return
+
+                if path == "/api/aqara/homes":
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    cfg = aqara_mcp.load_aqara_config(cfg_path)
+                    if not cfg.get("mcp_url") or not cfg.get("token"):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": "请先保存 Aqara MCP 地址与 Token"},
+                        )
+                        return
+                    try:
+                        client = aqara_mcp.AqaraMcpClient(
+                            mcp_url=str(cfg["mcp_url"]),
+                            token=str(cfg["token"]),
+                        )
+                        homes = client.list_homes()
+                        self._send_json(HTTPStatus.OK, {"ok": True, "homes": homes})
+                    except (ValueError, OSError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)[:180]})
                     return
 
                 if path == "/api/aqara/switch_home":

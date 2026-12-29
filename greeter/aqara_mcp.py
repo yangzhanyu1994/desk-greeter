@@ -279,6 +279,51 @@ def _extract_payload(result: dict[str, Any]) -> Any:
     return {}
 
 
+def parse_homes(payload: Any) -> list[dict[str, str]]:
+    """兼容 Aqara 官方 outputs 二维表格(['home name', 'home id'])与 JSON 列表，提取 [{id, name}]。"""
+    homes: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(hid: Any, name: Any) -> None:
+        h_name = str(name or "").strip()
+        h_id = str(hid or "").strip() or h_name
+        key = h_name or h_id
+        if not key or key in seen:
+            return
+        seen.add(key)
+        homes.append({"id": h_id, "name": h_name or h_id})
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            outputs = node.get("outputs")
+            if isinstance(outputs, list) and len(outputs) >= 2 and isinstance(outputs[0], list):
+                headers = [str(h or "").strip().lower() for h in outputs[0]]
+                keys = [re.sub(r"[ _-]", "", h) for h in headers]
+                name_idx = next((keys.index(k) for k in ("homename", "家庭名称", "家庭名", "name", "名称") if k in keys), None)
+                id_idx = next((keys.index(k) for k in ("homeid", "家庭id", "id") if k in keys), None)
+                if name_idx is not None or id_idx is not None:
+                    for row in outputs[1:]:
+                        if isinstance(row, list):
+                            nm = row[name_idx] if name_idx is not None and name_idx < len(row) else ""
+                            hid = row[id_idx] if id_idx is not None and id_idx < len(row) else nm
+                            _add(hid, nm)
+                    if homes:
+                        return
+            for key in ("homes", "households", "data", "list", "items", "result"):
+                if key in node:
+                    _walk(node[key])
+            if any(k in node for k in ("homeName", "home_name", "homeId", "home_id")):
+                nm = node.get("homeName") or node.get("home_name") or node.get("name") or ""
+                hid = node.get("homeId") or node.get("home_id") or nm
+                _add(hid, nm)
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(payload)
+    return homes
+
+
 def parse_scenes(payload: Any) -> list[dict[str, str]]:
     """兼容 Aqara 官方 outputs 二维表格和 JSON 对象列表，提取 [{id, name}]。"""
     scenes: list[dict[str, str]] = []
@@ -413,6 +458,12 @@ class AqaraMcpClient:
                             return name, candidate
                 return name, "scene_ids"
         return "scene_run", "scene_ids"
+
+    def list_homes(self) -> list[dict[str, str]]:
+        """只读拉取当前 Aqara 账号下的家庭列表（不自动切换）。"""
+        result = self._rpc("tools/call", {"name": "all_homes_inquiry", "arguments": {}})
+        payload = _extract_payload(result)
+        return parse_homes(payload)
 
     def switch_home(self, home_name: str) -> dict[str, Any]:
         """仅在用户在管理台显式操作时切换 Aqara 账号当前家庭。"""

@@ -37,6 +37,12 @@ class TestAqaraMcp(unittest.TestCase):
         json_list = {"scenes": [{"sceneId": "s1", "sceneName": "开灯"}]}
         self.assertEqual(aqara_mcp.parse_scenes(json_list), [{"id": "s1", "name": "开灯"}])
 
+        homes_table = {"outputs": [["home name", "home id"], ["门店A", "h1"], ["住宅B", "h2"]]}
+        self.assertEqual(
+            aqara_mcp.parse_homes(homes_table),
+            [{"id": "h1", "name": "门店A"}, {"id": "h2", "name": "住宅B"}],
+        )
+
     def test_open_and_close_shop_scene_execution_and_secret_redaction(self) -> None:
         aqara_mcp.reset_scene_cooldown()
         calls: list[dict[str, Any]] = []
