@@ -192,7 +192,20 @@ def blocked(flag: str, rows: list[Item] | None = None) -> Quote:
         "stale_lookup": "本次查价已过期，请忽略本次结果，不要播报。",
     }[flag]
     # 不向模型、语音或屏幕传递待确认的价格（包括备注、卖点中的数字）。
-    return Quote(flag, [{"id": r["id"], "name": r["name"]} for r in (rows or [])[:10]], speech)
+    safe_items = [{"id": r["id"], "name": r["name"]} for r in (rows or [])[:10]]
+    if flag == "ambiguous_match" and safe_items:
+        # 仅在去重后有 2-4 个不含金额字样的候选品名时列出名称，方便模型对照盒子大字精准追问（绝不含价格）
+        unique_names = list(
+            dict.fromkeys(
+                str(r["name"]).strip()
+                for r in safe_items
+                if str(r.get("name") or "").strip() and not _MONEY.search(str(r.get("name") or ""))
+            )
+        )
+        if 2 <= len(unique_names) <= 4:
+            names_text = "、".join(unique_names[:3])
+            speech = f"查到几款相似商品（如 {names_text}），请确认是哪一款或具体型号，我再帮您查价。"
+    return Quote(flag, safe_items, speech)
 
 
 def verify_quote(storage: Any, query: str, candidates: list[Item], *, visual: bool = False) -> Quote:

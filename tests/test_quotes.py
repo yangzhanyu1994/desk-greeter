@@ -298,3 +298,13 @@ class QuoteTests(unittest.TestCase):
             h1_black = post("tools/lookup_catalog", query="语音伴侣 H1 黑色", from_vision=True)
             self.assertTrue(h1_black["quote_verified"])
             self.assertIn("299元/个", h1_black["quote_text"])
+
+            # 门窗传感器多价候选时，澄清话术列出不含价格的候选品名供模型对照盒子大字追问
+            st.add_catalog_item("多维状态传感器P100", category="门窗传感器", price="209元/个")
+            door_amb = post("tools/lookup_catalog", query="门窗传感器", from_vision=True)
+            self.assertFalse(door_amb["quote_verified"])
+            self.assertEqual(door_amb["guardrail_flag"], "ambiguous_match")
+            self.assertIn("门窗传感器 T1", door_amb["quote_text"])
+            self.assertIn("多维状态传感器P100", door_amb["quote_text"])
+            self.assertNotIn("209", door_amb["quote_text"])
+            self.assertNotIn("129", door_amb["quote_text"])

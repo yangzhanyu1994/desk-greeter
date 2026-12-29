@@ -425,9 +425,11 @@ def build_o5_config(
 
     video = merged.get("video")
     if isinstance(video, dict):
-        video["width"] = max(int(video.get("width") or 0), 640)
-        video["height"] = max(int(video.get("height") or 0), 480)
-        video["jpegQuality"] = max(int(video.get("jpegQuality") or 0), 85)
+        # 4:3 高清档位（960x720）+ 90 质量 + 8fps：单帧像素面积较 640x480 提升 2.25 倍，清晰读出包装小字（如 T1）且不增加带宽
+        video["width"] = max(int(video.get("width") or 0), 960)
+        video["height"] = max(int(video.get("height") or 0), 720)
+        video["jpegQuality"] = max(int(video.get("jpegQuality") or 0), 90)
+        video["fps"] = min(int(video.get("fps") or 8), 8)
         merged["video"] = video
 
     # 指向空显示喂流进程，由 DeskGreeter 主程序独占 2.4" 屏，避免与 feeder_display.py 争抢 VO 驱动
