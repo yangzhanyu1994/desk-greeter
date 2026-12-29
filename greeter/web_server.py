@@ -1547,7 +1547,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 
     var leads = data.recent_leads || [];
     $('leadsTbody').innerHTML = leads.length ? leads.map(function(l) {
-      var ntag = l.notified ? '<span class="tag ok">已通知</span>' : '<span class="tag warn">未通知</span>';
+      var ntag = l.notified ? '<span class="tag ok">已发起通知</span>' : '<span class="tag warn">未通知</span>';
       var vname = privacyOn ? maskVisitorNameUi(l.visitor_name || '') : (l.visitor_name || '');
       var vcontact = privacyOn ? maskContactUi(l.contact || '') : (l.contact || '');
       var vintent = privacyOn ? maskSummaryUi(l.intent || '') : (l.intent || '');
@@ -4263,14 +4263,22 @@ def _make_handler_class(ctx: WebAppContext):
                     if not intent:
                         intent = "到店咨询"
 
-                    lead_res = ctx.storage.add_lead(
+                    lead_res, created = ctx.storage.save_visit_lead(
                         visitor_name=visitor_name or "未留名访客",
                         contact=contact,
                         intent=intent,
                         urgency=urgency,
                         session_id=sid,
                     )
-                    lead_id = int(lead_res["id"] if isinstance(lead_res, dict) else lead_res)
+                    lead_id = int(lead_res["id"])
+                    if not created:
+                        self._send_json(HTTPStatus.OK, {
+                            "ok": True, "lead_id": lead_id, "duplicate": True,
+                            "notified": lead_res["notified"], "notify_channel": lead_res["notify_channel"],
+                            "owner_reply_status": "busy" if ctx.owner_relay.view()[0] else "no_reply",
+                            "notify_detail": "本次接待已登记相同需求，不重复拨号或转述。请以首次回执为准。",
+                        })
+                        return
                     ok, ch, detail, relay = ctx.contact_owner(
                         sid,
                         title=f"新访客留资：{visitor_name or '未留名'}",

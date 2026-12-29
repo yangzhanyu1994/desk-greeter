@@ -36,9 +36,6 @@ _ACTION_LABELS = {
     "open_shop": ("开店营业", "营业中"),
     "close_shop": ("闭店下班", "已打烊"),
 }
-_ADDR_RE = re.compile(
-    r"[\u4e00-\u9fa5A-Za-z0-9]{2,12}(?:省|市|区|县|镇|街道|大道|路|街|巷|弄|小区|花园|大厦|广场|号楼|栋|单元|室|号)"
-)
 _scene_cooldown_lock = threading.Lock()
 _scene_execution_lock = threading.Lock()
 _last_scene_exec: dict[str, float] = {}
@@ -438,6 +435,7 @@ def build_period_review(
     sessions_count = 0
     avg_duration_sec = 0.0
     leads_count = 0
+    complete = storage is not None
     converted_sessions = None
     unattributed_leads = None
     if storage is not None:
@@ -455,7 +453,7 @@ def build_period_review(
                 avg_duration_sec = float(st.get("avg_duration_sec") or 0.0)
                 leads_count = int(st.get("leads_count") or st.get("leads_today") or 0)
         except Exception:
-            pass
+            complete = False
 
     pending_leads: list[dict[str, str]] = []
     notified_count = 0
@@ -480,17 +478,20 @@ def build_period_review(
                     notified_count += 1
                 else:
                     raw_name = str(row.get("visitor_name") or "未留名")
-                    raw_intent = _ADDR_RE.sub("[地址已脱敏]", str(row.get("intent") or "咨询意向"))
+                    # 复制报表只展示受控分类，避免自由文本携带姓名、住址等信息。
+                    intent = str(row.get("intent") or "")
+                    tag = next((key for key in ("勘测", "测量", "安装", "预约", "售后", "采购", "询价")
+                                if key in intent), "到店咨询")
                     pending_leads.append(
                         {
                             "created_at": created[5:16] if len(created) >= 16 else created,
                             "visitor": storage_mod.mask_visitor_name(raw_name),
                             "contact": storage_mod.mask_contact(str(row.get("contact") or "")),
-                            "intent": storage_mod.sanitize_trace_text(raw_intent, 60),
+                            "intent": tag,
                         }
                     )
         except Exception:
-            pass
+            complete = False
     if lead_total > leads_count:
         leads_count = lead_total
 
@@ -558,7 +559,7 @@ def build_period_review(
     if missing_top:
         plan_hints.append(f"评估补充选品缺口「{missing_top[0]['query']}」（未命中 {missing_top[0]['count']} 次）")
     if not plan_hints:
-        plan_hints.append("当前周期暂无待跟进缺口，可继续保持正常陈列与接待")
+        plan_hints.append("请对照回话记录，确认已发起的通知是否需要再次跟进")
 
     speech_parts = [f"今日共接待 {sessions_count} 位访客，留资 {leads_count} 条"]
     if pending_leads:
@@ -572,7 +573,8 @@ def build_period_review(
     lines = [
         f"【DeskGreeter 经营复盘（{period_label}）｜{date_range_label}】",
         f"- 接待统计：{sessions_count} 人次（平均接待 {avg_duration_sec}s）",
-        f"- 留资统计：{leads_count} 条（已通知 {notified_count} 条，待跟进 {len(pending_leads)} 条）",
+        f"- 留资统计：{leads_count} 条（已发起通知 {notified_count} 条，尚未通知 {len(pending_leads)} 条）",
+        "- 已发起通知不代表已接听或跟进完成，请核对店长回话。",
         f"- 留资转化率：{conversion_text}",
     ]
     if unattributed_leads:
@@ -587,7 +589,12 @@ def build_period_review(
         lines.append("- 未入库选品缺口 Top 5：" + "、".join(f"{x['query']}({x['count']}次)" for x in missing_top))
     lines.append("- 销售与备货建议：" + "；".join(plan_hints) + "。")
 
+    if not complete:
+        speech = "经营数据暂不可用，请稍后重试。"
+        lines = [speech]
+        plan_hints = []
     return {
+        "available": complete,
         "period": norm_period,
         "period_label": period_label,
         "date": end_date,
@@ -750,20 +757,19 @@ def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
 
     review = build_daily_review(storage) if norm == "close_shop" else None
     summary = review["speech"] if review is not None else _build_open_summary(storage)
-    # 语音工具端仅返回纯聚合数字，不暴露 pending_leads 明细或报告全文
-    public_review = (
-        {
-            "date": review["date"],
-            "sessions_today": review["sessions_today"],
-            "leads_today": review["leads_today"],
-            "notified_today": review["notified_today"],
-            "pending_leads_count": review["pending_leads_count"],
-            "hot_queries": review["hot_queries"],
-            "missing_queries": review["missing_queries"],
-        }
-        if review is not None
-        else None
-    )
+    # 电话、顾客意向、未命中检索原文与商品名称均不进入关店的语音工具。
+    public_review = None
+    if review is not None and source == "voice":
+        if review["available"]:
+            public_review = {k: review[k] for k in (
+                "date", "sessions_today", "leads_today", "notified_today", "pending_leads_count"
+            )}
+            summary = (f"今日接待 {review['sessions_today']} 人次，留资 {review['leads_today']} 条，"
+                       f"其中 {review['pending_leads_count']} 条尚未发起通知。详情请查看管理台。")
+        else:
+            public_review = {"available": False}
+    elif review is not None:
+        public_review = review
 
     if not ready:
         # 保留原有单独切换本地营业状态的能力。管理台预览已在上方无副作用返回。
@@ -782,7 +788,7 @@ def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
             ),
         }
         if public_review is not None:
-            out["daily_review"] = public_review if source == "voice" else review
+            out["daily_review"] = public_review
         return out
 
     client = AqaraMcpClient(mcp_url=mcp_url, token=token, http_post=http_post)
@@ -815,7 +821,7 @@ def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
             "say": f"Aqara {label}场景触发失败或未被确认，营业状态未切换。请先核对现场设备。{summary}",
         }
         if public_review is not None:
-            out_err["daily_review"] = public_review if source == "voice" else review
+            out_err["daily_review"] = public_review
         return out_err
 
     if not save_status():
@@ -835,5 +841,5 @@ def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
         "say": say,
     }
     if public_review is not None:
-        res_ok["daily_review"] = public_review if source == "voice" else review
+        res_ok["daily_review"] = public_review
     return res_ok

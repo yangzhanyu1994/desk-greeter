@@ -239,6 +239,26 @@ class TestAqaraMcp(unittest.TestCase):
                 self.assertFalse(res["ok"])
                 self.assertEqual(st.get_setting("shop_status"), "营业中")
 
+    def test_close_voice_avoids_raw_query_and_free_text(self):
+        aqara_mcp.reset_scene_cooldown()
+        with tempfile.TemporaryDirectory() as tmp, storage.GreeterStorage(":memory:") as st:
+            config = Path(tmp) / "config.json"
+            aqara_mcp.save_aqara_config({"allow_voice_control": True, "voice_passphrase": "演练"}, config)
+            st.add_lead(intent="虚拟顾客甲到店预约")
+            st.record_product_metric("missing", "模拟访客乙的临时请求")
+            result = aqara_mcp.run_shop_scene(st, "close_shop", config, source="voice", passphrase="演练")
+            self.assertEqual(result["daily_review"]["leads_today"], 1)
+            self.assertNotIn("模拟访客乙", str(result))
+            self.assertNotIn("虚拟顾客甲", str(aqara_mcp.build_daily_review(st)))
+
+    def test_review_storage_failure_never_announces_zero(self):
+        from unittest.mock import patch
+        with storage.GreeterStorage(":memory:") as st, patch.object(st, "get_period_stats", side_effect=OSError):
+            rev = aqara_mcp.build_daily_review(st)
+            self.assertFalse(rev["available"])
+            self.assertIn("暂不可用", rev["speech"])
+            self.assertNotIn("0 条", rev["report_text"])
+
     def test_o5_config_includes_run_shop_scene(self) -> None:
         cfg = o5_config_gen.build_o5_config(settings={"shop_name": "Aqara 测试店"})
         tools = {t["name"]: t for t in cfg["tools"]["custom"]["http"]}

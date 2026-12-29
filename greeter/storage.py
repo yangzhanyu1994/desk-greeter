@@ -800,6 +800,20 @@ class GreeterStorage:
             ).fetchone()
             return _row_to_lead_dict(row)
 
+    def save_visit_lead(self, session_id: int | None, visitor_name: str, contact: str,
+                        intent: str, urgency: str) -> tuple[dict[str, Any], bool]:
+        """同一接待中完全相同的留资只写一次，不合并不同诉求或不同访客。"""
+        with self._lock:
+            if session_id is not None:
+                row = self._conn.execute(
+                    """SELECT * FROM leads WHERE session_id = ? AND visitor_name = ?
+                       AND contact = ? AND intent = ? AND urgency = ? ORDER BY id DESC LIMIT 1""",
+                    (session_id, visitor_name, contact, intent, urgency),
+                ).fetchone()
+                if row is not None:
+                    return _row_to_lead_dict(row), False
+            return self.add_lead(visitor_name, contact, intent, urgency, session_id), True
+
     def update_lead_notification(
         self,
         lead_id: int,

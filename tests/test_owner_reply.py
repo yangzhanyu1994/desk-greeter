@@ -339,6 +339,27 @@ class CallHTTPTests(unittest.TestCase):
         self.assertEqual(self.st.get_product_metrics("2000-01-01", "2100-01-01", "hot"),
                          [{"key": "门窗传感器 T1", "count": 2}])
 
+    def test_duplicate_submission_during_call_reuses_the_same_lead(self):
+        waiting, release = threading.Event(), threading.Event()
+        def read():
+            waiting.set()
+            release.wait(4)
+            return {"history": [completed(BOT, USER)]}
+        self.status = read
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(self.post)
+            try:
+                self.assertTrue(waiting.wait(3))
+                duplicate = self.post()
+            finally:
+                release.set()
+            result = task.result(timeout=3)
+        self.assertEqual(duplicate["lead_id"], result["lead_id"])
+        self.assertEqual(duplicate["owner_reply_status"], "busy")
+        self.assertEqual(len(self.st.list_recent_leads()), 1)
+        self.assertEqual(sum(n == "call_dial" for n, args in self.calls), 1)
+        self.assertNotIn(REPLY, str(self.post()))
+
     def test_concurrent_end_session_discards_inflight_response(self):
         waiting, release = threading.Event(), threading.Event()
         def read():
