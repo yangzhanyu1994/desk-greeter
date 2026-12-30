@@ -30,7 +30,9 @@ from greeter import storage as storage_mod
 DEFAULT_AQARA_CONFIG_PATH = Path(__file__).resolve().parent.parent / "data" / "aqara_mcp.json"
 DEFAULT_TIMEOUT_SECONDS = 12.0
 DEFAULT_SCENE_COOLDOWN_SECONDS = 30.0
+DEFAULT_DEMO_COOLDOWN_SECONDS = 2.0
 ALLOWED_ACTIONS = ("open_shop", "close_shop")
+ALLOWED_DEMO_ACTIONS = ("list", "status", "scene", "light_on", "light_off", "light_adjust")
 
 _ACTION_LABELS = {
     "open_shop": ("开店营业", "营业中"),
@@ -38,7 +40,32 @@ _ACTION_LABELS = {
 }
 _scene_cooldown_lock = threading.Lock()
 _scene_execution_lock = threading.Lock()
+_demo_execution_lock = threading.Lock()
 _last_scene_exec: dict[str, float] = {}
+_last_demo_exec: dict[str, float] = {}
+
+_LIGHT_DEVICE_TYPES = frozenset({
+    "light",
+    "lightstrip",
+    "lighting",
+    "lamp",
+    "bulb",
+    "ceilinglight",
+    "spotlight",
+    "downlight",
+    "dimmer",
+    "switch",
+    "wallswitch",
+    "relay",
+})
+_BLOCKED_DEVICE_KEYWORDS = (
+    "门锁", "lock", "安防", "报警", "警报", "alarm", "guard", "camera", "摄像",
+    "燃气", "烟雾", "水浸", "门窗传感器", "人体传感器", "存在传感器", "温湿度",
+)
+_LIGHT_NAME_KEYWORDS = (
+    "灯", "射灯", "筒灯", "吊灯", "吸顶", "灯带", "轨道灯", "格栅", "洗墙",
+    "台灯", "壁灯", "氛围", "主灯", "辅灯", "照明", "light", "lamp",
+)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -109,10 +136,76 @@ def _mask_endpoint(url: str) -> str:
     return "<redacted>"
 
 
+def _sanitize_demo_scenes(raw: Any) -> list[dict[str, str]]:
+    """清洗演示灯光场景白名单，去重并限制上限。"""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        sid = str(item.get("id") or "").strip()
+        name = str(item.get("name") or "").strip() or sid
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        out.append({"id": sid[:120], "name": name[:80]})
+        if len(out) >= 30:
+            break
+    return out
+
+
+def _sanitize_demo_lights(raw: Any) -> list[dict[str, str]]:
+    """清洗演示单灯白名单，去重、过滤高危非照明设备并限制上限。"""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if not isinstance(raw, list):
+        return out
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        lid = str(item.get("id") or "").strip()
+        name = str(item.get("name") or "").strip() or lid
+        room = str(item.get("room") or "").strip()
+        dtype = str(item.get("device_type") or "").strip()
+        if not lid or lid in seen:
+            continue
+        if _is_blocked_device(name, dtype):
+            continue
+        seen.add(lid)
+        out.append({
+            "id": lid[:120],
+            "name": name[:80],
+            "room": room[:60],
+            "device_type": dtype[:40],
+        })
+        if len(out) >= 50:
+            break
+    return out
+
+
+def _is_blocked_device(name: str, device_type: str = "") -> bool:
+    """硬拦截门锁/安防/摄像头/传感器，绝不允许进入控灯白名单。"""
+    joined = f"{name} {device_type}".lower()
+    return any(kw in joined for kw in _BLOCKED_DEVICE_KEYWORDS)
+
+
+def _is_light_candidate(name: str, device_type: str = "") -> bool:
+    """判断 Aqara 设备端点是否属于可演示照明/开关灯具。"""
+    if _is_blocked_device(name, device_type):
+        return False
+    norm_type = re.sub(r"[^a-z0-9]", "", str(device_type or "").lower())
+    if norm_type in _LIGHT_DEVICE_TYPES:
+        return True
+    name_l = str(name or "").lower()
+    return any(kw in name_l for kw in _LIGHT_NAME_KEYWORDS)
+
+
 def load_aqara_config(config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH) -> dict[str, Any]:
     """读取板端私有 Aqara MCP 配置文件，缺失时返回空默认结构。"""
     path = Path(config_path)
-    default = {
+    default: dict[str, Any] = {
         "enabled": False,
         "allow_voice_control": False,
         "voice_passphrase": "",
@@ -124,6 +217,9 @@ def load_aqara_config(config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH) -> di
         "close_scene_name": "",
         "scene_tool_name": "scene_run",
         "scene_id_param": "sceneId",
+        "demo_lighting_enabled": False,
+        "demo_scenes": [],
+        "demo_lights": [],
     }
     if not path.is_file():
         return default
@@ -133,6 +229,9 @@ def load_aqara_config(config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH) -> di
             default.update(data)
     except Exception:
         pass
+    default["demo_lighting_enabled"] = bool(default.get("demo_lighting_enabled"))
+    default["demo_scenes"] = _sanitize_demo_scenes(default.get("demo_scenes"))
+    default["demo_lights"] = _sanitize_demo_lights(default.get("demo_lights"))
     return default
 
 
@@ -147,6 +246,12 @@ def save_aqara_config(
         current["enabled"] = bool(updates.get("enabled"))
     if "allow_voice_control" in updates:
         current["allow_voice_control"] = bool(updates.get("allow_voice_control"))
+    if "demo_lighting_enabled" in updates:
+        current["demo_lighting_enabled"] = bool(updates.get("demo_lighting_enabled"))
+    if "demo_scenes" in updates:
+        current["demo_scenes"] = _sanitize_demo_scenes(updates.get("demo_scenes"))
+    if "demo_lights" in updates:
+        current["demo_lights"] = _sanitize_demo_lights(updates.get("demo_lights"))
     if "voice_passphrase" in updates:
         phrase = str(updates.get("voice_passphrase") or "").strip()
         if phrase:
@@ -203,6 +308,9 @@ def get_public_aqara_status(config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH)
         "close_scene_name": str(cfg.get("close_scene_name") or ""),
         "scene_tool_name": str(cfg.get("scene_tool_name") or "scene_run"),
         "scene_id_param": str(cfg.get("scene_id_param") or "sceneId"),
+        "demo_lighting_enabled": bool(cfg.get("demo_lighting_enabled")),
+        "demo_scenes": list(cfg.get("demo_scenes") or []),
+        "demo_lights": list(cfg.get("demo_lights") or []),
     }
 
 
@@ -370,6 +478,198 @@ def parse_scenes(payload: Any) -> list[dict[str, str]]:
     return scenes
 
 
+def parse_lights(payload: Any) -> list[dict[str, str]]:
+    """兼容 Aqara 官方 outputs 二维表与 JSON 列表，仅提取可演示的照明/开关灯具端点。"""
+    lights: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def _add(eid: Any, ep_name: Any, dev_name: Any, dev_type: Any, room: Any) -> None:
+        clean_id = str(eid or "").strip()
+        if not clean_id or clean_id in seen:
+            return
+        ep = str(ep_name or "").strip()
+        dn = str(dev_name or "").strip()
+        name = ep or dn or clean_id
+        dtype = str(dev_type or "").strip()
+        rm = str(room or "").strip()
+        if not _is_light_candidate(f"{name} {dn}", dtype):
+            return
+        seen.add(clean_id)
+        lights.append({
+            "id": clean_id,
+            "name": name,
+            "room": rm,
+            "device_type": dtype or "Light",
+        })
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, dict):
+            outputs = node.get("outputs")
+            if isinstance(outputs, list) and len(outputs) >= 2 and isinstance(outputs[0], list):
+                headers = [str(h or "").strip().lower() for h in outputs[0]]
+                keys = [re.sub(r"[ _-]", "", h) for h in headers]
+                id_idx = next((keys.index(k) for k in ("endpointid", "deviceid", "did", "id") if k in keys), None)
+                ep_idx = next((keys.index(k) for k in ("endpointname", "名称", "name") if k in keys), None)
+                dev_idx = next((keys.index(k) for k in ("devicename", "设备名称", "设备名") if k in keys), None)
+                type_idx = next((keys.index(k) for k in ("devicetype", "设备类型", "type") if k in keys), None)
+                room_idx = next((keys.index(k) for k in ("positionname", "roomname", "房间", "房间名", "位置") if k in keys), None)
+                if id_idx is not None:
+                    for row in outputs[1:]:
+                        if isinstance(row, list) and id_idx < len(row):
+                            _add(
+                                row[id_idx],
+                                row[ep_idx] if ep_idx is not None and ep_idx < len(row) else "",
+                                row[dev_idx] if dev_idx is not None and dev_idx < len(row) else "",
+                                row[type_idx] if type_idx is not None and type_idx < len(row) else "",
+                                row[room_idx] if room_idx is not None and room_idx < len(row) else "",
+                            )
+                    return
+            for key in ("devices", "endpoints", "lights", "data", "list", "items", "result"):
+                if key in node:
+                    _walk(node[key])
+            if any(k in node for k in ("endpointId", "endpoint_id", "deviceId", "device_id")):
+                _add(
+                    node.get("endpointId") or node.get("endpoint_id") or node.get("deviceId") or node.get("device_id"),
+                    node.get("endpointName") or node.get("endpoint_name") or node.get("name"),
+                    node.get("deviceName") or node.get("device_name"),
+                    node.get("deviceType") or node.get("device_type") or node.get("type"),
+                    node.get("positionName") or node.get("position_name") or node.get("roomName") or node.get("room"),
+                )
+        elif isinstance(node, list):
+            for item in node:
+                _walk(item)
+
+    _walk(payload)
+    return lights
+
+
+_STATUS_PAIR_RE = re.compile(
+    r"""['"]([a-zA-Z0-9_]+)['"]\s*:\s*(?:['"]([^'"]*)['"]|(-?\d+(?:\.\d+)?|true|false))"""
+)
+
+
+def parse_device_status(payload: Any, endpoint_id: str) -> dict[str, Any] | None:
+    """解析 Aqara device_status_inquiry 回执中的开关/亮度/色温字段。"""
+    target_id = str(endpoint_id or "").strip()
+
+    def _parse_attrs(cell: Any) -> dict[str, str]:
+        if isinstance(cell, dict):
+            return {str(k).lower(): str(v).strip() for k, v in cell.items() if v is not None}
+        raw = str(cell or "").strip()
+        if not raw:
+            return {}
+        if raw.startswith("{") and raw.endswith("}"):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return {str(k).lower(): str(v).strip() for k, v in parsed.items() if v is not None}
+            except json.JSONDecodeError:
+                pass
+            attrs: dict[str, str] = {}
+            for m in _STATUS_PAIR_RE.finditer(raw):
+                attrs[m.group(1).lower()] = (m.group(2) if m.group(2) is not None else m.group(3) or "").strip()
+            if attrs:
+                return attrs
+        return {"status": raw}
+
+    def _find_attrs(node: Any) -> dict[str, str] | None:
+        if isinstance(node, dict):
+            outputs = node.get("outputs")
+            if isinstance(outputs, list) and len(outputs) >= 2 and isinstance(outputs[0], list):
+                headers = [re.sub(r"[ _-]", "", str(h or "").strip().lower()) for h in outputs[0]]
+                id_idx = next((headers.index(k) for k in ("endpointid", "deviceid", "id") if k in headers), None)
+                st_idx = next((headers.index(k) for k in ("status", "state", "attributes") if k in headers), None)
+                if st_idx is not None:
+                    matched_row = None
+                    for row in outputs[1:]:
+                        if isinstance(row, list) and id_idx is not None and id_idx < len(row):
+                            if str(row[id_idx]).strip() == target_id:
+                                matched_row = row
+                                break
+                    if matched_row is None and len(outputs) == 2 and isinstance(outputs[1], list):
+                        matched_row = outputs[1]
+                    if matched_row is not None and st_idx < len(matched_row):
+                        return _parse_attrs(matched_row[st_idx])
+            for key in ("result", "data", "status"):
+                if key in node and isinstance(node[key], (dict, list)):
+                    found = _find_attrs(node[key])
+                    if found:
+                        return found
+            if any(k in node for k in ("on_off", "brightness", "color_temperature", "online_offline")):
+                return _parse_attrs(node)
+        elif isinstance(node, list):
+            for item in node:
+                found = _find_attrs(item)
+                if found:
+                    return found
+        return None
+
+    attrs = _find_attrs(payload)
+    if not attrs:
+        return None
+    online = str(attrs.get("online_offline") or "").lower() != "offline"
+    raw_power = str(attrs.get("on_off") or attrs.get("switch") or "").strip().lower()
+    power = "on" if raw_power in ("on", "1", "true") else ("off" if raw_power in ("off", "0", "false") else None)
+    brightness: int | None = None
+    raw_bri = str(attrs.get("brightness") or "").strip().rstrip("%")
+    if raw_bri.isdigit():
+        val = int(raw_bri)
+        if 0 <= val <= 100:
+            brightness = val
+    kelvin: int | None = None
+    raw_ct = str(attrs.get("color_temperature") or "").strip().rstrip("Kk")
+    if raw_ct.isdigit():
+        val = int(raw_ct)
+        if 1500 <= val <= 10000:
+            kelvin = val
+    color_val = str(attrs.get("color") or "").strip() or None
+    return {
+        "online": online,
+        "power": power,
+        "brightness": brightness,
+        "color_temperature": kelvin,
+        "color": color_val,
+        "attributes": attrs,
+    }
+
+
+def _assert_write_ack(payload: Any, op_label: str) -> None:
+    """统一校验 Aqara 写操作回执，无明确成功信号一律报错，绝不伪造成功。"""
+    if not payload:
+        raise ValueError(f"Aqara {op_label}未返回明确回执")
+    if isinstance(payload, dict):
+        inner = payload.get("result") if isinstance(payload.get("result"), dict) else payload
+        if "raw_text" in inner:
+            raw_t = str(inner.get("raw_text") or "").strip().lower()
+            if any(bad in raw_t for bad in ("offline", "fail", "error", "离线", "失败", "拒绝", "超时", "未执行")):
+                raise ValueError(f"Aqara {op_label}返回异常文本: {raw_t[:80]}")
+            if not any(good in raw_t for good in ("success", "ok", "executed", "已执行", "成功")):
+                raise ValueError(f"Aqara {op_label}未确认成功")
+            return
+        code = inner.get("code")
+        if code is not None and str(code) not in ("0", "200"):
+            raise ValueError(f"Aqara {op_label}返回错误码: {code}")
+        if inner.get("ok") is False or inner.get("success") is False:
+            raise ValueError(f"Aqara {op_label}被服务端拒绝")
+        st = str(inner.get("status") or "").strip().lower()
+        if st and st not in ("ok", "success", "executed", "done"):
+            raise ValueError(f"Aqara {op_label}状态异常: {st}")
+        msg_l = str(inner.get("message") or "").strip().lower()
+        if any(bad in msg_l for bad in ("error", "fail", "offline", "失败", "离线", "拒绝")):
+            raise ValueError(f"Aqara {op_label}返回异常: {msg_l[:80]}")
+        has_ok_signal = (
+            (code is not None and str(code) in ("0", "200"))
+            or inner.get("ok") is True
+            or inner.get("success") is True
+            or st in ("ok", "success", "executed", "done")
+            or any(good in msg_l for good in ("success", "succeeded", "ok", "成功", "已执行"))
+        )
+        if not has_ok_signal:
+            raise ValueError(f"Aqara {op_label}缺少明确成功回执")
+        return
+    raise ValueError(f"Aqara {op_label}回执格式异常")
+
+
 class AqaraMcpClient:
     """轻量零依赖 Aqara Streamable HTTP MCP 客户端（仅暴露场景发现、受控切换家庭与白名单执行）。"""
 
@@ -498,40 +798,138 @@ class AqaraMcpClient:
             {"name": tool_name, "arguments": {id_param: arg_val}},
         )
         payload = _extract_payload(result)
-        if not payload:
-            raise ValueError("Aqara 场景执行未返回明确回执")
-        if isinstance(payload, dict):
-            # 兼容 Aqara 官方 structuredContent.result 嵌套回执
-            inner = payload.get("result") if isinstance(payload.get("result"), dict) else payload
-            if "raw_text" in inner:
-                raw_t = str(inner.get("raw_text") or "").strip().lower()
-                if any(bad in raw_t for bad in ("offline", "fail", "error", "离线", "失败", "拒绝", "超时", "未执行")):
-                    raise ValueError(f"Aqara 场景执行返回异常文本: {raw_t[:80]}")
-                if not any(good in raw_t for good in ("success", "ok", "executed", "已执行", "成功")):
-                    raise ValueError("Aqara 场景执行未确认成功")
-                return {"ok": True, "payload": payload}
-            code = inner.get("code")
-            if code is not None and str(code) not in ("0", "200"):
-                raise ValueError(f"Aqara 场景执行返回错误码: {code}")
-            if inner.get("ok") is False or inner.get("success") is False:
-                raise ValueError("Aqara 场景执行被服务端拒绝")
-            st = str(inner.get("status") or "").strip().lower()
-            if st and st not in ("ok", "success", "executed", "done"):
-                raise ValueError(f"Aqara 场景执行状态异常: {st}")
-            msg_l = str(inner.get("message") or "").strip().lower()
-            if any(bad in msg_l for bad in ("error", "fail", "offline", "失败", "离线", "拒绝")):
-                raise ValueError(f"Aqara 场景执行返回异常: {msg_l[:80]}")
-            has_ok_signal = (
-                (code is not None and str(code) in ("0", "200"))
-                or inner.get("ok") is True
-                or inner.get("success") is True
-                or st in ("ok", "success", "executed", "done")
-                or any(good in msg_l for good in ("success", "succeeded", "ok", "成功", "已执行"))
+        _assert_write_ack(payload, "场景执行")
+        return {"ok": True, "payload": payload}
+
+    def list_lights(self) -> list[dict[str, str]]:
+        """只读拉取当前家庭下的照明/开关灯具列表（自动屏蔽门锁、安防、传感器）。"""
+        result = self._rpc("tools/call", {"name": "device_base_inquiry", "arguments": {}})
+        payload = _extract_payload(result)
+        return parse_lights(payload)
+
+    def read_device_status(self, endpoint_id: str) -> dict[str, Any] | None:
+        """只读回读单盏灯具当前状态（on_off / brightness / color_temperature）。"""
+        clean_id = str(endpoint_id or "").strip()
+        if not clean_id:
+            return None
+        result = self._rpc(
+            "tools/call",
+            {"name": "device_status_inquiry", "arguments": {"device_ids": [clean_id]}},
+        )
+        payload = _extract_payload(result)
+        return parse_device_status(payload, clean_id)
+
+    def control_light(
+        self,
+        endpoint_id: str,
+        *,
+        action: str | None = None,
+        brightness: int | None = None,
+        color_temperature: int | None = None,
+        color: str | None = None,
+        verify: bool = True,
+        verify_delay_sec: float = 0.35,
+    ) -> dict[str, Any]:
+        """受控单灯操作（开关/亮度/色温/彩色），绝不自动重试写操作，可选快速状态回读。"""
+        clean_id = str(endpoint_id or "").strip()
+        if not clean_id:
+            raise ValueError("灯具 ID 不能为空")
+        norm_act = str(action or "").strip().lower()
+        if norm_act and norm_act not in ("on", "off"):
+            raise ValueError(f"不支持的开关动作: {norm_act}")
+
+        ops: list[tuple[str, dict[str, Any]]] = []
+        if norm_act in ("on", "off"):
+            ops.append((
+                "开关控制",
+                {"device_ids": [clean_id], "attribute": "on_off", "action": norm_act},
+            ))
+        # 关灯时严禁顺带发亮度/色温/颜色，避免灯被重新点亮
+        if norm_act != "off":
+            if brightness is not None:
+                clamped_b = max(1, min(100, int(brightness)))
+                ops.append((
+                    "亮度调节",
+                    {
+                        "device_ids": [clean_id],
+                        "attribute": "brightness",
+                        "action": "set",
+                        "value": str(clamped_b),
+                    },
+                ))
+            if color_temperature is not None:
+                clamped_ct = max(2700, min(6500, int(color_temperature)))
+                ops.append((
+                    "色温调节",
+                    {
+                        "device_ids": [clean_id],
+                        "attribute": "color_temperature",
+                        "action": "set",
+                        "value": str(clamped_ct),
+                    },
+                ))
+            if color is not None and str(color).strip():
+                ops.append((
+                    "颜色调节",
+                    {
+                        "device_ids": [clean_id],
+                        "attribute": "color",
+                        "action": "set",
+                        "value": str(color).strip(),
+                    },
+                ))
+        if not ops:
+            raise ValueError("未指定开关、亮度、色温或颜色参数")
+
+        applied: list[str] = []
+        for label, arguments in ops:
+            result = self._rpc(
+                "tools/call",
+                {"name": "device_status_control", "arguments": arguments},
             )
-            if not has_ok_signal:
-                raise ValueError("Aqara 场景执行缺少明确成功回执")
-            return {"ok": True, "payload": payload}
-        raise ValueError("Aqara 场景执行回执格式异常")
+            payload = _extract_payload(result)
+            _assert_write_ack(payload, label)
+            applied.append(label)
+
+        verified_status: dict[str, Any] | None = None
+        verify_outcome = "submitted_unconfirmed"
+        if verify:
+            # Zigbee 灯具状态回传云端通常需 0.6-1.2s：采用两次有限只读回读，避免首读旧缓存误报失败
+            delays = (min(0.6, float(verify_delay_sec)), 0.7) if verify_delay_sec > 0 else (0.0,)
+            for delay_s in delays:
+                if delay_s > 0:
+                    time.sleep(delay_s)
+                try:
+                    verified_status = self.read_device_status(clean_id)
+                except Exception:
+                    verified_status = None
+                if verified_status is None:
+                    continue
+                if not verified_status.get("online", True):
+                    raise ValueError("设备回读显示离线，未能确认执行")
+                if norm_act in ("on", "off"):
+                    if verified_status.get("power") == norm_act:
+                        verify_outcome = "verified"
+                        break
+                    if verified_status.get("power") in ("on", "off"):
+                        verify_outcome = "state_mismatch"
+                        continue
+                    verify_outcome = "submitted_unconfirmed"
+                    break
+                if (
+                    verified_status.get("brightness") is not None
+                    or verified_status.get("color_temperature") is not None
+                    or verified_status.get("color") is not None
+                ):
+                    verify_outcome = "verified"
+                break
+
+        return {
+            "ok": verify_outcome != "state_mismatch",
+            "applied": applied,
+            "verify_outcome": verify_outcome,
+            "status": verified_status,
+        }
 
 
 _PASSPHRASE_PUNCT_RE = re.compile(r"[\s,，。！!？?、:：;；“”\"'「」()（）-]+")
@@ -784,9 +1182,10 @@ def _build_open_summary(storage: Any) -> str:
 
 
 def reset_scene_cooldown() -> None:
-    """清空门店场景防重冷却记录（供单元测试隔离使用）。"""
+    """清空门店场景与灯光演示防重冷却记录（供单元测试隔离使用）。"""
     with _scene_cooldown_lock:
         _last_scene_exec.clear()
+        _last_demo_exec.clear()
 
 
 def run_shop_scene(
@@ -999,7 +1398,7 @@ def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
         return {"ok": False, "action": norm, "scene_status": "executed_status_unsaved", "shop_status": "",
                 "say": "场景已返回成功，但营业状态未保存。请人工核对，勿重复执行。"}
     if norm == "open_shop":
-        say = f"早上好，已为您启动 Aqara「{scene_name}」场景，门店已进入营业中。{summary}"
+        say = f"早上好，已为您启动 Aqara「{scene_name}」场景，门店已进入营业中。"
     else:
         say = f"好的，辛苦了。已为您启动 Aqara「{scene_name}」场景，门店已切换为已打烊，请确认现场灯光与安防状态。{summary}"
 
@@ -1014,3 +1413,590 @@ def _execute_shop_scene(storage: Any, action: str, config_path: str | Path,
     if public_review is not None:
         res_ok["daily_review"] = public_review
     return res_ok
+
+
+_DEMO_STRIP_RE = re.compile(r"[\s,，。！!？?、:：;；“”\"'「」()（）-]+")
+_ALL_LIGHT_HINTS = ("所有", "全部", "全屋", "全开", "全关", "都", "整间", "一起", "all")
+
+
+def _norm_demo_text(text: str) -> str:
+    return _DEMO_STRIP_RE.sub("", str(text or "").strip()).lower()
+
+
+def _strip_scene_suffix(norm_text: str) -> str:
+    for suf in ("灯光场景", "灯光模式", "场景模式", "场景", "模式", "灯光", "效果"):
+        if norm_text.endswith(suf) and len(norm_text) > len(suf):
+            return norm_text[: -len(suf)]
+    return norm_text
+
+
+def _parse_optional_int(raw: Any) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return int(round(raw))
+    m = re.search(r"-?\d+", str(raw).strip())
+    return int(m.group(0)) if m else None
+
+
+_COLOR_MAP: tuple[tuple[tuple[str, ...], str, str], ...] = (
+    (("粉红", "粉色", "粉光", "玫红", "桃红", "pink", "magenta"), "pink", "粉色"),
+    (("红色", "红光", "大红", "正红", "红", "red"), "red", "红色"),
+    (("橙色", "橙光", "橘色", "橘红", "橙", "橘", "orange"), "orange", "橙色"),
+    (("黄色", "黄光", "金黄", "柠檬黄", "黄", "yellow", "gold"), "yellow", "黄色"),
+    (("青色", "青光", "湖蓝", "碧绿", "天青", "青", "cyan", "teal"), "cyan", "青色"),
+    (("绿色", "绿光", "翠绿", "草绿", "绿", "green"), "green", "绿色"),
+    (("蓝色", "蓝光", "天蓝", "深蓝", "冰蓝", "海蓝", "蓝", "blue"), "blue", "蓝色"),
+    (("紫色", "紫光", "薰衣草", "紫罗兰", "紫", "purple", "violet"), "purple", "紫色"),
+    (("白色", "纯白", "白", "white"), "white", "白色"),
+)
+_HEX_COLOR_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
+
+
+def _resolve_color(raw: Any) -> tuple[str | None, str]:
+    """将中英文颜色名或 #RRGGBB 转换为 Aqara device_status_control(attribute='color') 标准值与中文名。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None, ""
+    low = text.lower()
+    if _HEX_COLOR_RE.match(low):
+        hex_val = low if low.startswith("#") else f"#{low}"
+        return hex_val.upper(), hex_val.upper()
+    for aliases, wire, label in _COLOR_MAP:
+        if any(a in low for a in aliases):
+            return wire, label
+    return None, ""
+
+
+def _resolve_color_temp(raw: Any) -> int | None:
+    """支持直接传开尔文数（2700..6500）或自然口语色温词（暖光/自然光/白光）。"""
+    val = _parse_optional_int(raw)
+    if val is not None:
+        return max(2700, min(6500, val))
+    text = str(raw or "").strip().lower()
+    if not text:
+        return None
+    if any(k in text for k in ("很暖", "极暖", "氛围", "烛光", "2700")):
+        return 2700
+    if any(k in text for k in ("暖", "黄", "温馨", "warm")):
+        return 3000
+    if any(k in text for k in ("自然", "中性", "柔和", "舒适", "neutral")):
+        return 4000
+    if any(k in text for k in ("白", "冷", "明亮", "办公", "清亮", "cool", "daylight")):
+        return 5700
+    return None
+
+
+def _match_demo_scene(target: str, demo_scenes: list[dict[str, str]]) -> tuple[dict[str, str] | None, list[dict[str, str]]]:
+    """在已授权演示场景白名单内匹配目标场景，避免误触发未授权或歧义场景。"""
+    raw = str(target or "").strip()
+    if not raw or not demo_scenes:
+        return None, []
+    norm = _norm_demo_text(raw)
+    core = _strip_scene_suffix(norm)
+
+    # 1. ID 或全称精准匹配
+    for sc in demo_scenes:
+        sid = str(sc.get("id") or "").strip()
+        sname = _norm_demo_text(sc.get("name") or "")
+        if raw == sid or norm == sname or (core and core == _strip_scene_suffix(sname)):
+            return sc, [sc]
+
+    # 2. 包含匹配（仅唯一命中才放行，多命中返回歧义列表追问）
+    hits: list[dict[str, str]] = []
+    for sc in demo_scenes:
+        sname = _norm_demo_text(sc.get("name") or "")
+        score_name = _strip_scene_suffix(sname)
+        if (core and (core in sname or sname in core or core in score_name or score_name in core)) or (
+            norm and (norm in sname or sname in norm)
+        ):
+            hits.append(sc)
+    if len(hits) == 1:
+        return hits[0], hits
+    return None, hits
+
+
+def _match_demo_lights(
+    target: str,
+    demo_lights: list[dict[str, str]],
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """在已授权单灯白名单内匹配目标灯具，支持指定单灯或某房间/全部白名单灯具。
+
+    返回 (matched_lights, ambiguous_candidates)。
+    """
+    raw = str(target or "").strip()
+    if not demo_lights:
+        return [], []
+    norm = _norm_demo_text(raw)
+    if not norm:
+        if len(demo_lights) == 1:
+            return [demo_lights[0]], []
+        return [], list(demo_lights)
+
+    wants_all = any(h in norm for h in _ALL_LIGHT_HINTS)
+
+    # 1. 房间集合识别（例如「客厅所有灯」「客厅的灯」「客厅灯」）
+    rooms = {_norm_demo_text(it.get("room") or ""): str(it.get("room") or "") for it in demo_lights if it.get("room")}
+    matched_room_lights: list[dict[str, str]] = []
+    for r_norm in rooms:
+        if r_norm and r_norm in norm:
+            matched_room_lights = [it for it in demo_lights if _norm_demo_text(it.get("room") or "") == r_norm]
+            # 若明确说「某房间所有灯」或只说了「某房间/某房间灯/某房间的灯」，直接操作该房间全部已授权灯
+            rem = norm.replace(r_norm, "")
+            if wants_all or rem in ("", "灯", "的灯", "灯光", "灯具", "的灯光", "的灯具", "照明"):
+                return matched_room_lights, []
+            break
+
+    # 2. 全体白名单灯具（例如「所有灯」「全部灯」「全关」「全部打开」）
+    if wants_all and norm in (
+        "所有灯", "全部灯", "所有灯光", "全部灯光", "所有灯具", "全部灯具",
+        "所有的灯", "全部的灯", "全屋灯", "全屋灯光", "全开", "全关", "全部", "所有", "all",
+    ):
+        return list(demo_lights), []
+
+    pool = matched_room_lights or demo_lights
+
+    # 3. 精准匹配（ID、灯名、房间+灯名）
+    for lt in pool:
+        lid = str(lt.get("id") or "").strip()
+        lname = _norm_demo_text(lt.get("name") or "")
+        lroom = _norm_demo_text(lt.get("room") or "")
+        full_name = f"{lroom}{lname}"
+        if raw == lid or norm in (lname, full_name):
+            return [lt], []
+
+    # 4. 包含匹配（支持去房间前缀后按关键词匹配，如「射灯」「灯带」「主灯」）
+    query_core = norm
+    for r_norm in rooms:
+        if r_norm and query_core.startswith(r_norm) and len(query_core) > len(r_norm):
+            query_core = query_core[len(r_norm):]
+            break
+    query_core = query_core.lstrip("的")
+
+    hits: list[dict[str, str]] = []
+    for lt in pool:
+        lname = _norm_demo_text(lt.get("name") or "")
+        lroom = _norm_demo_text(lt.get("room") or "")
+        full_name = f"{lroom}{lname}"
+        if (
+            (query_core and (query_core in lname or lname in query_core or query_core in full_name))
+            or (norm in full_name)
+        ):
+            hits.append(lt)
+
+    if len(hits) == 1:
+        return hits, []
+    if len(hits) > 1 and wants_all:
+        return hits, []
+    return [], hits
+
+
+def _format_demo_catalog_speech(
+    demo_scenes: list[dict[str, str]],
+    demo_lights: list[dict[str, str]],
+) -> str:
+    """生成简短自然的口播引导语，帮助全双工模型直接追问顾客想看哪盏灯或哪种场景。"""
+    parts: list[str] = []
+    if demo_scenes:
+        scene_names = "、".join(str(x.get("name") or "") for x in demo_scenes[:6] if x.get("name"))
+        if len(demo_scenes) > 6:
+            scene_names += f"等 {len(demo_scenes)} 个场景"
+        parts.append(f"灯光场景有：{scene_names}")
+    if demo_lights:
+        light_names = "、".join(
+            (f"{x['room']}{x['name']}" if x.get("room") and x["room"] not in str(x.get("name") or "") else str(x.get("name") or ""))
+            for x in demo_lights[:6]
+            if x.get("name")
+        )
+        if len(demo_lights) > 6:
+            light_names += f"等 {len(demo_lights)} 盏灯"
+        parts.append(f"单灯可以单独调节开关、亮度和色温，包括：{light_names}")
+    if not parts:
+        return "目前还没有绑定可演示的灯光场景或灯具，请店长先在管理台勾选授权后再试。"
+    return "目前可以为您实时演示：" + "；".join(parts) + "。请问您想先体验哪一盏灯，或者切换哪种灯光效果？"
+
+
+def control_demo_lighting(
+    action: str,
+    target: str = "",
+    *,
+    brightness: Any = None,
+    color_temperature: Any = None,
+    color: Any = None,
+    config_path: str | Path = DEFAULT_AQARA_CONFIG_PATH,
+    http_post: HttpPostFn | None = None,
+    cooldown_seconds: float = DEFAULT_DEMO_COOLDOWN_SECONDS,
+    verify: bool = False,
+) -> dict[str, Any]:
+    """全双工语音实时灯光演示控制入口（严格白名单：演示场景 + 指定单灯开关/亮度/色温/彩色）。
+
+    说明：实测部分 Aqara Zigbee 灯带（如臻彩光驱动模块 H1）在云端 device_status_inquiry
+    存在分钟级状态缓存滞后，因此实时演示默认以 device_status_control 严格成功回执为准
+    （verify=False），既避免已关灯被旧缓存误报失败，又将控灯响应缩短至 ~0.35s。
+    """
+    norm_action = str(action or "").strip().lower()
+    if norm_action not in ALLOWED_DEMO_ACTIONS:
+        return {
+            "ok": False,
+            "action": norm_action,
+            "demo_status": "rejected",
+            "say": "仅支持查询可演示灯光、切换已授权灯光场景，以及控制白名单单灯的开关、亮度和色温。",
+        }
+
+    cfg = load_aqara_config(config_path)
+    demo_scenes = list(cfg.get("demo_scenes") or [])
+    demo_lights = list(cfg.get("demo_lights") or [])
+
+    if not bool(cfg.get("demo_lighting_enabled")):
+        return {
+            "ok": False,
+            "action": norm_action,
+            "demo_status": "disabled",
+            "scenes": [x["name"] for x in demo_scenes],
+            "lights": [x["name"] for x in demo_lights],
+            "say": "当前门店暂未开启实时语音灯光演示，请先在管理台勾选启用展厅灯光演示并保存授权列表。",
+        }
+
+    if norm_action == "list":
+        say = _format_demo_catalog_speech(demo_scenes, demo_lights)
+        return {
+            "ok": bool(demo_scenes or demo_lights),
+            "action": "list",
+            "demo_status": "ready" if (demo_scenes or demo_lights) else "unconfigured",
+            "scenes": [x["name"] for x in demo_scenes],
+            "lights": [
+                {"name": x["name"], "room": x.get("room", "")}
+                for x in demo_lights
+            ],
+            "say": say,
+        }
+
+    mcp_url = str(cfg.get("mcp_url") or "").strip()
+    token = str(cfg.get("token") or "").strip()
+    if not mcp_url or not token:
+        return {
+            "ok": False,
+            "action": norm_action,
+            "demo_status": "unconfigured",
+            "say": "Aqara MCP 地址或 Token 尚未配置，暂时无法实时控制灯光。",
+        }
+
+    if not _demo_execution_lock.acquire(blocking=False):
+        return {
+            "ok": False,
+            "action": norm_action,
+            "demo_status": "busy",
+            "say": "上一条灯光指令还在执行中，请稍等一秒再试。",
+        }
+
+    try:
+        # 0. 只读查询授权灯具实时状态（杜绝模型凭记忆猜灯开着还是关着）
+        if norm_action == "status":
+            if not demo_lights:
+                return {
+                    "ok": False,
+                    "action": "status",
+                    "demo_status": "unconfigured",
+                    "say": "管理台尚未勾选可查询的灯具。",
+                }
+            if not str(target or "").strip():
+                query_lights = list(demo_lights)
+            else:
+                query_lights, ambiguous = _match_demo_lights(target, demo_lights)
+                if not query_lights:
+                    if ambiguous:
+                        names = "、".join(x["name"] for x in ambiguous[:6])
+                        return {
+                            "ok": False,
+                            "action": "status",
+                            "demo_status": "ambiguous",
+                            "candidates": [x["name"] for x in ambiguous[:6]],
+                            "say": f"您想查哪一盏灯的状态？可选：{names}。",
+                        }
+                    avail = "、".join(x["name"] for x in demo_lights[:6])
+                    return {
+                        "ok": False,
+                        "action": "status",
+                        "demo_status": "not_authorized",
+                        "say": f"未在授权灯具里找到「{target}」，可查询：{avail}。",
+                    }
+            client = AqaraMcpClient(mcp_url=mcp_url, token=token, http_post=http_post)
+            items_out: list[dict[str, Any]] = []
+            parts_say: list[str] = []
+            for lt in query_lights[:8]:
+                try:
+                    st = client.read_device_status(lt["id"])
+                except Exception as exc:
+                    err_msg = str(exc).replace(token, "<redacted>") if token else str(exc)
+                    if "401" in err_msg:
+                        return {
+                            "ok": False,
+                            "action": "status",
+                            "demo_status": "error",
+                            "error": err_msg[:160],
+                            "say": "Aqara 授权 Token 已过期，暂时无法查询灯光状态。",
+                        }
+                    st = None
+                if st is None:
+                    items_out.append({"name": lt["name"], "status": "unknown"})
+                    parts_say.append(f"{lt['name']}状态暂不可查")
+                elif not st.get("online", True):
+                    items_out.append({"name": lt["name"], "online": False})
+                    parts_say.append(f"{lt['name']}当前离线")
+                else:
+                    pw = st.get("power")
+                    pw_cn = "开着" if pw == "on" else ("关着" if pw == "off" else "状态未知")
+                    detail_bits: list[str] = [pw_cn]
+                    if pw == "on":
+                        if st.get("color"):
+                            detail_bits.append(str(st["color"]))
+                        if st.get("brightness") is not None:
+                            detail_bits.append(f"亮度{st['brightness']}%")
+                    items_out.append({
+                        "name": lt["name"],
+                        "online": True,
+                        "power": pw,
+                        "brightness": st.get("brightness"),
+                        "color": st.get("color"),
+                        "color_temperature": st.get("color_temperature"),
+                    })
+                    parts_say.append(f"{lt['name']}{'，'.join(detail_bits)}")
+            return {
+                "ok": True,
+                "action": "status",
+                "demo_status": "queried",
+                "lights": items_out,
+                "say": "；".join(parts_say) + "。",
+            }
+
+        # 1. 白名单演示场景控制
+        if norm_action == "scene":
+            if not demo_scenes:
+                return {
+                    "ok": False,
+                    "action": "scene",
+                    "demo_status": "unconfigured",
+                    "say": "管理台尚未勾选任何可演示的灯光场景，请先在管理台添加场景白名单。",
+                }
+            matched, candidates = _match_demo_scene(target, demo_scenes)
+            if matched is None:
+                if candidates:
+                    opts = "、".join(c["name"] for c in candidates[:5])
+                    return {
+                        "ok": False,
+                        "action": "scene",
+                        "demo_status": "ambiguous",
+                        "candidates": [c["name"] for c in candidates[:5]],
+                        "say": f"找到多个相近的灯光场景：{opts}，请问您想切换到哪一个？",
+                    }
+                avail = "、".join(s["name"] for s in demo_scenes[:6])
+                return {
+                    "ok": False,
+                    "action": "scene",
+                    "demo_status": "not_authorized",
+                    "scenes": [s["name"] for s in demo_scenes],
+                    "say": f"未在授权演示列表找到「{target or '该场景'}」。目前可演示的灯光场景有：{avail}，您想试试哪一个？",
+                }
+
+            cd_key = f"scene:{matched['id']}"
+            now_mono = time.monotonic()
+            with _scene_cooldown_lock:
+                last_ts = _last_demo_exec.get(cd_key)
+                if cooldown_seconds > 0 and last_ts is not None and (now_mono - last_ts) < cooldown_seconds:
+                    return {
+                        "ok": True,
+                        "action": "scene",
+                        "demo_status": "cooldown",
+                        "scene_name": matched["name"],
+                        "say": f"刚刚已经为您切到「{matched['name']}」场景了，您看现在的效果怎么样？",
+                    }
+
+            client = AqaraMcpClient(mcp_url=mcp_url, token=token, http_post=http_post)
+            id_param = str(cfg.get("scene_id_param") or "scene_ids")
+            tool_name = str(cfg.get("scene_tool_name") or "scene_run")
+            try:
+                value = matched["name"] if id_param in ("name", "sceneName") else matched["id"]
+                client.run_scene(scene_id=value, tool_name=tool_name, id_param=id_param)
+                with _scene_cooldown_lock:
+                    _last_demo_exec[cd_key] = time.monotonic()
+            except Exception as exc:
+                err_msg = str(exc).replace(token, "<redacted>") if token else str(exc)
+                if "401" in err_msg:
+                    say = f"Aqara 授权 Token 已过期，未能切换「{matched['name']}」场景，请店长在管理台更新 Token 后再试。"
+                else:
+                    say = f"切换「{matched['name']}」灯光场景失败，暂时未收到设备成功确认，请稍后再试。"
+                return {
+                    "ok": False,
+                    "action": "scene",
+                    "demo_status": "error",
+                    "scene_name": matched["name"],
+                    "error": err_msg[:160],
+                    "say": say,
+                }
+
+            return {
+                "ok": True,
+                "action": "scene",
+                "demo_status": "executed",
+                "scene_name": matched["name"],
+                "say": f"已切到「{matched['name']}」。",
+            }
+
+        # 2. 白名单单灯控制（开关 / 亮度 / 色温）
+        if not demo_lights:
+            return {
+                "ok": False,
+                "action": norm_action,
+                "demo_status": "unconfigured",
+                "say": "管理台尚未勾选任何可演示的灯具，请先拉取设备并授权展厅灯具。",
+            }
+
+        bri_val = _parse_optional_int(brightness)
+        if bri_val is not None:
+            bri_val = max(1, min(100, bri_val))
+        ct_val = _resolve_color_temp(color_temperature)
+        color_wire, color_label = _resolve_color(color)
+        # 若用户明确调彩色（如红色/蓝色），忽略同时传入的色温，防止色温覆盖刚调好的彩色
+        if color_wire is not None:
+            ct_val = None
+
+        if norm_action == "light_adjust" and bri_val is None and ct_val is None and color_wire is None:
+            return {
+                "ok": False,
+                "action": norm_action,
+                "demo_status": "clarify",
+                "say": "请问您想调亮度、色温，还是切换什么颜色呢？",
+            }
+
+        targets, ambiguous = _match_demo_lights(target, demo_lights)
+        if not targets:
+            if ambiguous:
+                names = "、".join(
+                    (f"{x['room']}{x['name']}" if x.get("room") and x["room"] not in x["name"] else x["name"])
+                    for x in ambiguous[:6]
+                )
+                return {
+                    "ok": False,
+                    "action": norm_action,
+                    "demo_status": "ambiguous",
+                    "candidates": [x["name"] for x in ambiguous[:6]],
+                    "say": f"您想控制哪一盏灯呢？可选的有：{names}，也可以直接说“全部灯”。",
+                }
+            avail = "、".join(x["name"] for x in demo_lights[:6])
+            return {
+                "ok": False,
+                "action": norm_action,
+                "demo_status": "not_authorized",
+                "lights": [x["name"] for x in demo_lights],
+                "say": f"未在授权灯具里找到「{target or '该灯具'}」。目前可演示的灯有：{avail}，您想控制哪一盏？",
+            }
+
+        power_act: str | None = (
+            "on" if norm_action == "light_on"
+            else ("off" if norm_action == "light_off" else None)
+        )
+        # 调亮度/色温/颜色时只下发调参，若关灯则清除附加调节项
+        if power_act == "off":
+            bri_val = None
+            ct_val = None
+            color_wire = None
+            color_label = ""
+
+        target_ids_key = ",".join(x["id"] for x in targets)
+        cd_key = f"{norm_action}:{target_ids_key}:{bri_val}:{ct_val}:{color_wire}"
+        now_mono = time.monotonic()
+        with _scene_cooldown_lock:
+            last_ts = _last_demo_exec.get(cd_key)
+            if cooldown_seconds > 0 and last_ts is not None and (now_mono - last_ts) < cooldown_seconds:
+                return {
+                    "ok": True,
+                    "action": norm_action,
+                    "demo_status": "cooldown",
+                    "targets": [x["name"] for x in targets],
+                    "say": "刚才已经按您的要求调好这组灯光了，您看效果怎么样？",
+                }
+
+        client = AqaraMcpClient(mcp_url=mcp_url, token=token, http_post=http_post)
+        # 批量多灯时跳过逐灯 sleep 回读以保持全双工实时响应（单灯保留 0.35s 快速回读）
+        do_verify = bool(verify and len(targets) == 1)
+        succeeded: list[str] = []
+        failed: list[str] = []
+        first_err = ""
+
+        for lt in targets:
+            try:
+                res = client.control_light(
+                    lt["id"],
+                    action=power_act,
+                    brightness=bri_val,
+                    color_temperature=ct_val,
+                    color=color_wire,
+                    verify=do_verify,
+                    verify_delay_sec=0.5 if http_post is None else 0.0,
+                )
+                if res.get("ok"):
+                    succeeded.append(lt["name"])
+                else:
+                    failed.append(lt["name"])
+                    if not first_err:
+                        first_err = "回读显示设备状态与预期不一致"
+            except Exception as exc:
+                failed.append(lt["name"])
+                if not first_err:
+                    err_s = str(exc)
+                    first_err = err_s.replace(token, "<redacted>") if token else err_s
+
+        if succeeded:
+            with _scene_cooldown_lock:
+                _last_demo_exec[cd_key] = time.monotonic()
+
+        desc_bits: list[str] = []
+        if power_act == "on":
+            desc_bits.append("打开")
+        elif power_act == "off":
+            desc_bits.append("关闭")
+        if bri_val is not None:
+            desc_bits.append(f"亮度调到 {bri_val}%")
+        if color_label:
+            desc_bits.append(f"调成{color_label}")
+        elif ct_val is not None:
+            ct_word = "暖光" if ct_val <= 3300 else ("自然光" if ct_val <= 4600 else "白光")
+            desc_bits.append(f"调成{ct_word}")
+        op_text = "并".join(desc_bits) if desc_bits else "调整"
+
+        if succeeded and not failed:
+            who = succeeded[0] if len(succeeded) == 1 else f"{len(succeeded)} 盏灯"
+            return {
+                "ok": True,
+                "action": norm_action,
+                "demo_status": "executed",
+                "succeeded": succeeded,
+                "failed": [],
+                "say": f"{who}已{op_text}。",
+            }
+        if succeeded and failed:
+            return {
+                "ok": True,
+                "action": norm_action,
+                "demo_status": "partial",
+                "succeeded": succeeded,
+                "failed": failed,
+                "error": first_err[:160],
+                "say": f"已完成 {len(succeeded)} 盏灯（{'、'.join(succeeded[:3])}）的{op_text}，但「{'、'.join(failed[:3])}」暂时未响应确认。",
+            }
+
+        if "401" in first_err:
+            say = "Aqara 授权 Token 已过期，暂时无法控制灯光，请店长在管理台更新 Token 后再试。"
+        else:
+            say = f"抱歉，灯光{op_text}未能成功收到设备确认，请稍后再试。"
+        return {
+            "ok": False,
+            "action": norm_action,
+            "demo_status": "error",
+            "succeeded": [],
+            "failed": failed,
+            "error": first_err[:160],
+            "say": say,
+        }
+    finally:
+        _demo_execution_lock.release()

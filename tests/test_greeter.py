@@ -414,9 +414,11 @@ class TestO5ConfigGen(unittest.TestCase):
         self.assertTrue(cfg["foreground"]["autoStartSession"])
         self.assertEqual(cfg["foreground"]["voice"], "builtin:zh-female-bright")
         self.assertEqual(cfg["audio"]["outputVolume"], 85)
-        self.assertEqual(cfg["audio"]["gateTailMs"], 700)
-        self.assertEqual(cfg["audio"]["micDuckWhilePlaying"], 0.08)
-        self.assertIs(cfg["audio"]["nearAgc"], False)
+        self.assertEqual(cfg["audio"]["echoMode"], "swref_axfixed")
+        self.assertEqual(cfg["audio"]["gateTailMs"], 200)
+        self.assertEqual(cfg["audio"]["micDuckWhilePlaying"], 1.0)
+        self.assertIs(cfg["audio"]["nearAgc"], True)
+        self.assertEqual(cfg["audio"]["inputVolume"], 85)
 
         prompt = cfg["foreground"]["taskPrompt"]
         self.assertIn("lookup_catalog", prompt)
@@ -426,11 +428,19 @@ class TestO5ConfigGen(unittest.TestCase):
         self.assertIn("立刻停止介绍旧商品", prompt)
 
         tools = cfg["tools"]["custom"]["http"]
-        self.assertEqual(len(tools), 6)
+        self.assertEqual(len(tools), 7)
         names = {t["name"] for t in tools}
         self.assertEqual(
             names,
-            {"lookup_catalog", "get_shop_info", "save_lead", "notify_owner", "end_session", "run_shop_scene"},
+            {
+                "lookup_catalog",
+                "get_shop_info",
+                "save_lead",
+                "notify_owner",
+                "end_session",
+                "run_shop_scene",
+                "demo_lighting",
+            },
         )
         tool_by_name = {t["name"]: t for t in tools}
         for tool in tools:

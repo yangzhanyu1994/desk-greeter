@@ -1013,10 +1013,38 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="actions" style="flex-wrap:wrap;gap:8px;">
         <button type="button" class="btn btn-primary" id="btnSaveAqara">保存场景配置</button>
         <button type="button" class="btn" id="btnFetchAqaraScenes">拉取场景列表</button>
+        <button type="button" class="btn" id="btnFetchAqaraLights">拉取照明设备</button>
         <button type="button" class="btn" id="btnTestAqaraOpen">预览开店</button>
         <button type="button" class="btn" id="btnTestAqaraClose">预览闭店</button>
       </div>
       <div class="hint" id="aqaraSceneListBox" style="margin-top:8px;"></div>
+
+      <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px;">
+        <h3 style="margin:0 0 8px 0;font-size:15px;">展厅实时灯光演示白名单（全双工边聊边控灯）</h3>
+        <div class="hint" style="margin-top:0;margin-bottom:8px;">
+          仅允许在实时语音交互中控制下方勾选的「演示灯光场景」与「授权照明灯具」（自动屏蔽门锁、安防与传感器）。拉取后可按房间一键全选灯具，点击上方「保存场景配置」生效。
+        </div>
+        <div class="field">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+            <input type="checkbox" id="aqaraDemoLightingEnabled">
+            <span>启用全双工实时语音控灯演示（支持切换场景与单灯开关 / 亮度 / 色温）</span>
+          </label>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label>授权演示灯光场景（多选）</label>
+            <div id="aqaraDemoScenesBox" style="max-height:180px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px;color:var(--muted);">
+              请先点击「拉取场景列表」，勾选需要语音演示的场景（如暖光、观影、明亮、关闭）。
+            </div>
+          </div>
+          <div class="field">
+            <label>授权演示照明灯具（按房间分组，支持全选本房间）</label>
+            <div id="aqaraDemoLightsBox" style="max-height:180px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px;color:var(--muted);">
+              请先点击「拉取照明设备」，勾选需要授权语音控制的灯具（如某房间所有灯）。
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <div class="card">
@@ -1234,6 +1262,12 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         </label>
       </div>
       <div class="field">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+          <input id="voiceWakeEnabled" type="checkbox" checked>
+          启用「你好松果」待机语音唤醒（喊“你好松果”进入实时音视频交互，可与人形/触屏并存）
+        </label>
+      </div>
+      <div class="field">
         <label for="outputVolume">输出音量（0 - 100）</label>
         <div class="range-row">
           <input id="outputVolume" type="range" min="0" max="100" step="1" value="80">
@@ -1390,6 +1424,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     $('genericWebhookUrl').value = s.generic_webhook || s.webhook_webhook_url || '';
 
     $('autoWakeEnabled').checked = isTruthy(s.auto_wake_enabled, true);
+    if ($('voiceWakeEnabled')) $('voiceWakeEnabled').checked = isTruthy(s.voice_wake_enabled, true);
     var vol = s.output_volume != null ? Number(s.output_volume) : 80;
     var ratio = s.min_box_ratio != null ? Number(s.min_box_ratio) : 0.12;
     var hold = s.hold_seconds != null ? Number(s.hold_seconds) : 1.5;
@@ -1724,6 +1759,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       dingtalk_webhook: $('dingtalkUrl').value.trim(),
       generic_webhook: $('genericWebhookUrl').value.trim(),
       auto_wake_enabled: $('autoWakeEnabled').checked,
+      voice_wake_enabled: $('voiceWakeEnabled') ? $('voiceWakeEnabled').checked : true,
       output_volume: Number($('outputVolume').value),
       min_box_ratio: Number($('minBoxRatio').value),
       hold_seconds: Number($('holdSeconds').value),
@@ -2388,18 +2424,149 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       return '';
     }
 
+    var aqaraDemoScenesSelected = [];
+    var aqaraDemoLightsSelected = [];
+    var aqaraLightsCache = [];
+
+    function renderDemoScenesChecklist(allScenes, selectedList) {
+      var box = $('aqaraDemoScenesBox');
+      if (!box) return;
+      var selMap = {};
+      (selectedList || []).forEach(function(it) { if (it && it.id) selMap[it.id] = true; });
+      var list = (allScenes && allScenes.length) ? allScenes : (selectedList || []);
+      if (!list.length) {
+        box.innerHTML = '请先点击「拉取场景列表」，勾选需要语音演示的场景。';
+        return;
+      }
+      var html = '';
+      for (var i = 0; i < list.length; i++) {
+        var s = list[i];
+        var checked = selMap[s.id] ? ' checked' : '';
+        html += '<label style="display:flex;align-items:center;gap:6px;margin:4px 0;cursor:pointer;color:var(--text);">'
+          + '<input type="checkbox" class="demo-scene-cb" value="' + escapeHtml(s.id) + '" data-name="' + escapeHtml(s.name || s.id) + '"' + checked + '>'
+          + '<span>' + escapeHtml(s.name || s.id) + '</span></label>';
+      }
+      box.innerHTML = html;
+    }
+
+    function renderDemoLightsChecklist(allLights, selectedList) {
+      var box = $('aqaraDemoLightsBox');
+      if (!box) return;
+      var selMap = {};
+      (selectedList || []).forEach(function(it) { if (it && it.id) selMap[it.id] = true; });
+      var list = (allLights && allLights.length) ? allLights : (selectedList || []);
+      if (!list.length) {
+        box.innerHTML = '请先点击「拉取照明设备」，勾选需要授权语音控制的灯具。';
+        return;
+      }
+      var groups = {};
+      var roomOrder = [];
+      for (var i = 0; i < list.length; i++) {
+        var lt = list[i];
+        var room = lt.room || '未分房间';
+        if (!groups[room]) {
+          groups[room] = [];
+          roomOrder.push(room);
+        }
+        groups[room].push(lt);
+      }
+      var html = '';
+      for (var r = 0; r < roomOrder.length; r++) {
+        var rName = roomOrder[r];
+        var items = groups[rName];
+        html += '<div style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px dashed var(--line);">'
+          + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">'
+          + '<strong style="color:var(--text);">' + escapeHtml(rName) + ' (' + items.length + ')</strong>'
+          + '<button type="button" class="btn btn-room-select-all" data-room="' + escapeHtml(rName) + '" style="padding:2px 8px;font-size:12px;">全选本房间</button>'
+          + '</div>';
+        for (var j = 0; j < items.length; j++) {
+          var dev = items[j];
+          var checked = selMap[dev.id] ? ' checked' : '';
+          html += '<label style="display:flex;align-items:center;gap:6px;margin:3px 0 3px 6px;cursor:pointer;color:var(--text);">'
+            + '<input type="checkbox" class="demo-light-cb" value="' + escapeHtml(dev.id) + '" data-name="' + escapeHtml(dev.name || dev.id) + '" data-room="' + escapeHtml(dev.room || '') + '" data-type="' + escapeHtml(dev.device_type || 'Light') + '"' + checked + '>'
+            + '<span>' + escapeHtml(dev.name || dev.id) + '</span></label>';
+        }
+        html += '</div>';
+      }
+      box.innerHTML = html;
+      var btns = box.querySelectorAll('.btn-room-select-all');
+      for (var b = 0; b < btns.length; b++) {
+        btns[b].addEventListener('click', function() {
+          var targetRoom = this.getAttribute('data-room');
+          var cbs = box.querySelectorAll('.demo-light-cb');
+          var allChecked = true;
+          var roomCbs = [];
+          for (var k = 0; k < cbs.length; k++) {
+            var rVal = cbs[k].getAttribute('data-room') || '未分房间';
+            if (rVal === targetRoom) {
+              roomCbs.push(cbs[k]);
+              if (!cbs[k].checked) allChecked = false;
+            }
+          }
+          for (var k2 = 0; k2 < roomCbs.length; k2++) {
+            roomCbs[k2].checked = !allChecked;
+          }
+        });
+      }
+    }
+
+    function collectSelectedDemoScenes() {
+      var box = $('aqaraDemoScenesBox');
+      if (!box) return aqaraDemoScenesSelected;
+      var cbs = box.querySelectorAll('.demo-scene-cb');
+      if (!cbs.length) return aqaraDemoScenesSelected;
+      var out = [];
+      for (var i = 0; i < cbs.length; i++) {
+        if (cbs[i].checked) {
+          out.push({ id: cbs[i].value, name: cbs[i].getAttribute('data-name') || cbs[i].value });
+        }
+      }
+      return out;
+    }
+
+    function collectSelectedDemoLights() {
+      var box = $('aqaraDemoLightsBox');
+      if (!box) return aqaraDemoLightsSelected;
+      var cbs = box.querySelectorAll('.demo-light-cb');
+      if (!cbs.length) return aqaraDemoLightsSelected;
+      var out = [];
+      for (var i = 0; i < cbs.length; i++) {
+        if (cbs[i].checked) {
+          out.push({
+            id: cbs[i].value,
+            name: cbs[i].getAttribute('data-name') || cbs[i].value,
+            room: cbs[i].getAttribute('data-room') || '',
+            device_type: cbs[i].getAttribute('data-type') || 'Light'
+          });
+        }
+      }
+      return out;
+    }
+
     function fetchAqaraScenesList() {
       return apiJson('/api/aqara/scenes', { method: 'POST', body: '{}' })
         .then(function(res) {
           var scenes = res.scenes || [];
           var box = $('aqaraSceneListBox');
           fillSceneSelects(scenes);
+          renderDemoScenesChecklist(scenes, collectSelectedDemoScenes());
           if (!scenes.length) {
             box.textContent = '未拉取到场景，请确认门店家庭与 Token 权限。';
             return;
           }
-          box.textContent = '已拉取 ' + scenes.length + ' 个场景，请在上方开店 / 闭店下拉框直接选择后点击「保存场景配置」。';
+          box.textContent = '已拉取 ' + scenes.length + ' 个场景，可在上方选择开闭店场景，并在下方勾选语音演示场景后保存。';
           showToast('已拉取 ' + scenes.length + ' 个场景', 'ok');
+        })
+        .catch(function(e) { showToast(e.message, 'err'); });
+    }
+
+    function fetchAqaraLightsList() {
+      return apiJson('/api/aqara/lights', { method: 'POST', body: '{}' })
+        .then(function(res) {
+          var lights = res.lights || [];
+          aqaraLightsCache = lights;
+          renderDemoLightsChecklist(lights, collectSelectedDemoLights());
+          showToast(lights.length ? ('已拉取 ' + lights.length + ' 盏照明设备，请按房间勾选后点击保存') : '未拉取到照明设备', lights.length ? 'ok' : 'err');
         })
         .catch(function(e) { showToast(e.message, 'err'); });
     }
@@ -2431,10 +2598,18 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         if ($('aqaraAllowVoice')) $('aqaraAllowVoice').checked = !!st.allow_voice_control;
         if ($('aqaraOpenScene') && st.open_scene_id) $('aqaraOpenScene').value = st.open_scene_id;
         if ($('aqaraCloseScene') && st.close_scene_id) $('aqaraCloseScene').value = st.close_scene_id;
+        if ($('aqaraDemoLightingEnabled')) $('aqaraDemoLightingEnabled').checked = !!st.demo_lighting_enabled;
+        aqaraDemoScenesSelected = Array.isArray(st.demo_scenes) ? st.demo_scenes : [];
+        aqaraDemoLightsSelected = Array.isArray(st.demo_lights) ? st.demo_lights : [];
+        renderDemoScenesChecklist(aqaraScenesCache, aqaraDemoScenesSelected);
+        renderDemoLightsChecklist(aqaraLightsCache, aqaraDemoLightsSelected);
         var parts = [];
         parts.push(st.enabled ? '已启用' : '未启用');
         parts.push(st.allow_voice_control ? '已授权语音直控' : '语音直控已锁定');
         parts.push(st.has_voice_passphrase ? '已设专属口令' : '未设专属口令');
+        parts.push(st.demo_lighting_enabled
+          ? ('灯光演示已开(' + aqaraDemoScenesSelected.length + '场景/' + aqaraDemoLightsSelected.length + '灯)')
+          : '灯光演示未开');
         parts.push(st.has_mcp_url ? ('端点 ' + (st.mcp_url_masked || '已配置')) : '未填地址');
         parts.push(st.has_token ? 'Token 已保存' : '未配置 Token');
         $('aqaraStatusHint').textContent = '状态：' + parts.join(' · ');
@@ -2458,7 +2633,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           open_scene_id: openId,
           open_scene_name: sceneNameById(openId),
           close_scene_id: closeId,
-          close_scene_name: sceneNameById(closeId)
+          close_scene_name: sceneNameById(closeId),
+          demo_lighting_enabled: !!($('aqaraDemoLightingEnabled') && $('aqaraDemoLightingEnabled').checked),
+          demo_scenes: collectSelectedDemoScenes(),
+          demo_lights: collectSelectedDemoLights()
         };
         if (!payload.mcp_url) delete payload.mcp_url;
         if (!payload.open_scene_name) delete payload.open_scene_name;
@@ -2491,6 +2669,9 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     }
     if ($('btnFetchAqaraScenes')) {
       $('btnFetchAqaraScenes').addEventListener('click', fetchAqaraScenesList);
+    }
+    if ($('btnFetchAqaraLights')) {
+      $('btnFetchAqaraLights').addEventListener('click', fetchAqaraLightsList);
     }
     function previewShop(action) {
       var open = $('btnTestAqaraOpen'), close = $('btnTestAqaraClose');
@@ -3387,6 +3568,7 @@ class WebAppContext:
             "dingtalk_webhook",
             "generic_webhook",
             "auto_wake_enabled",
+            "voice_wake_enabled",
             "output_volume",
             "min_box_ratio",
             "hold_seconds",
@@ -3438,7 +3620,7 @@ class WebAppContext:
             elif k == "ocr_base_url":
                 validated = _validate_server_base_url(v)
                 clean[k] = validated or ""
-            elif k in ("auto_wake_enabled", "agenthand_mcp_enabled"):
+            elif k in ("auto_wake_enabled", "voice_wake_enabled", "agenthand_mcp_enabled"):
                 if isinstance(v, bool):
                     clean[k] = "true" if v else "false"
                 else:
@@ -4772,6 +4954,41 @@ def _make_handler_class(ctx: WebAppContext):
                     self._send_json(HTTPStatus.OK, res)
                     return
 
+                if path == "/api/tools/demo_lighting":
+                    t0 = time.monotonic()
+                    body = self._read_json()
+                    action = str(body.get("action") or "list").strip().lower()
+                    target = str(body.get("target") or "").strip()
+                    brightness = body.get("brightness")
+                    color_temperature = body.get("color_temperature")
+                    color = body.get("color")
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    res = aqara_mcp.control_demo_lighting(
+                        action,
+                        target,
+                        brightness=brightness,
+                        color_temperature=color_temperature,
+                        color=color,
+                        config_path=cfg_path,
+                    )
+                    flag = "ok" if res.get("ok") else str(res.get("demo_status") or "error")
+                    ctx.record_trace(
+                        stage="o5_tool_call",
+                        model_name="MiniCPM-o-5.0",
+                        deployment="松果 CAM o5-harness-rs -> Aqara MCP",
+                        tool_name="demo_lighting",
+                        input_summary=f"action={action}, target={target[:40]}",
+                        decision_summary=str(res.get("say") or "")[:200],
+                        guardrail_flag=flag,
+                        latency_ms=(time.monotonic() - t0) * 1000.0,
+                        detail={
+                            "action": action,
+                            "demo_status": res.get("demo_status"),
+                        },
+                    )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
                 if path == "/api/aqara/config":
                     body = self._read_json()
                     cfg_path = ctx.data_dir / "aqara_mcp.json"
@@ -4854,6 +5071,53 @@ def _make_handler_class(ctx: WebAppContext):
                         )
                     except (ValueError, OSError) as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)[:180]})
+                    return
+
+                if path == "/api/aqara/lights":
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    cfg = aqara_mcp.load_aqara_config(cfg_path)
+                    if not cfg.get("mcp_url") or not cfg.get("token"):
+                        self._send_json(
+                            HTTPStatus.BAD_REQUEST,
+                            {"ok": False, "error": "请先保存 Aqara MCP 地址与 Token"},
+                        )
+                        return
+                    try:
+                        client = aqara_mcp.AqaraMcpClient(
+                            mcp_url=str(cfg["mcp_url"]),
+                            token=str(cfg["token"]),
+                        )
+                        lights = client.list_lights()
+                        self._send_json(HTTPStatus.OK, {"ok": True, "lights": lights})
+                    except (ValueError, OSError) as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)[:180]})
+                    return
+
+                if path == "/api/aqara/demo_test":
+                    t0 = time.monotonic()
+                    body = self._read_json()
+                    action = str(body.get("action") or "list").strip().lower()
+                    target = str(body.get("target") or "").strip()
+                    cfg_path = ctx.data_dir / "aqara_mcp.json"
+                    res = aqara_mcp.control_demo_lighting(
+                        action,
+                        target,
+                        brightness=body.get("brightness"),
+                        color_temperature=body.get("color_temperature"),
+                        color=body.get("color"),
+                        config_path=cfg_path,
+                    )
+                    ctx.record_trace(
+                        stage="admin_aqara_demo_test",
+                        model_name="Aqara-MCP",
+                        deployment="管理台演示测试 -> Aqara MCP",
+                        tool_name="demo_lighting",
+                        input_summary=f"action={action}, target={target[:40]}",
+                        decision_summary=str(res.get("say") or "")[:200],
+                        guardrail_flag="ok" if res.get("ok") else str(res.get("demo_status") or "error"),
+                        latency_ms=(time.monotonic() - t0) * 1000.0,
+                    )
+                    self._send_json(HTTPStatus.OK, res)
                     return
 
                 if path == "/api/aqara/test":

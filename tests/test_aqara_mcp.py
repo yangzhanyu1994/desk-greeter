@@ -493,6 +493,263 @@ class TestAqaraMcp(unittest.TestCase):
             self.assertEqual(month_rev["hot_queries"][0], {"name": "智能门锁D200", "count": 10})
             self.assertIn("销售与备货建议", month_rev["report_text"])
 
+    def test_parse_lights_filters_out_locks_security_and_sensors(self) -> None:
+        payload = {
+            "outputs": [
+                ["endpoint id", "endpoint name", "device name", "device type", "position name"],
+                ["lumi.light.1", "主吊灯", "吸顶灯", "Light", "客厅"],
+                ["lumi.light.2", "射灯带", "轨道灯", "LightStrip", "客厅"],
+                ["lumi.lock.1", "入户门锁", "智能门锁", "DoorLock", "玄关"],
+                ["lumi.cam.1", "安防摄像头", "摄像头G3", "Camera", "客厅"],
+                ["lumi.sensor.1", "门窗传感器", "门窗传感器T1", "Sensor", "客厅"],
+                ["lumi.sw.1", "餐桌灯开关", "墙壁开关H1", "WallSwitch", "餐厅"],
+            ]
+        }
+        lights = aqara_mcp.parse_lights(payload)
+        ids = [x["id"] for x in lights]
+        self.assertEqual(ids, ["lumi.light.1", "lumi.light.2", "lumi.sw.1"])
+        self.assertEqual(lights[0]["room"], "客厅")
+
+    def test_demo_lighting_scenes_and_room_lights_full_flow(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "aqara_mcp.json"
+            aqara_mcp.save_aqara_config(
+                {
+                    "mcp_url": "https://mcp.example.com/aqara",
+                    "token": "demo-secret-tok",
+                    "scene_tool_name": "scene_run",
+                    "scene_id_param": "scene_ids",
+                    "demo_lighting_enabled": True,
+                    "demo_scenes": [
+                        {"id": "sc_warm", "name": "暖光模式"},
+                        {"id": "sc_movie", "name": "观影模式"},
+                        {"id": "sc_bright", "name": "明亮模式"},
+                    ],
+                    "demo_lights": [
+                        {"id": "lt_main", "name": "客厅主灯", "room": "客厅", "device_type": "Light"},
+                        {"id": "lt_strip", "name": "客厅灯带", "room": "客厅", "device_type": "LightStrip"},
+                        {"id": "lt_spot", "name": "展柜射灯", "room": "展区", "device_type": "Light"},
+                        # 即使恶意传入门锁也必须被白名单消毒剔除
+                        {"id": "lk_front", "name": "入户门锁", "room": "玄关", "device_type": "DoorLock"},
+                    ],
+                },
+                config_path=cfg_path,
+            )
+            pub = aqara_mcp.get_public_aqara_status(cfg_path)
+            self.assertEqual(len(pub["demo_lights"]), 3)
+            self.assertNotIn("demo-secret-tok", json.dumps(pub, ensure_ascii=False))
+
+            # 1. 查询可演示清单
+            r_list = aqara_mcp.control_demo_lighting("list", config_path=cfg_path)
+            self.assertTrue(r_list["ok"])
+            self.assertEqual(r_list["demo_status"], "ready")
+            self.assertIn("暖光模式", r_list["say"])
+            self.assertIn("客厅主灯", r_list["say"])
+
+            calls: list[tuple[str, dict]] = []
+
+            def fake_post(url, body, headers, timeout):
+                req = json.loads(body.decode("utf-8"))
+                p = req.get("params") or {}
+                tname = p.get("name", "")
+                args = p.get("arguments") or {}
+                calls.append((tname, args))
+                if tname == "device_status_inquiry":
+                    did = (args.get("device_ids") or [""])[0]
+                    return 200, json.dumps({
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "result": {
+                            "structuredContent": {
+                                "outputs": [
+                                    ["endpoint id", "status"],
+                                    [did, {"online_offline": "online", "on_off": "on", "brightness": 80, "color_temperature": 3000}],
+                                ]
+                            }
+                        },
+                    })
+                return 200, json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {"structuredContent": {"result": {"code": 0, "message": "success"}}},
+                })
+
+            # 2. 切换白名单灯光场景（支持去尾缀匹配「暖光」）
+            r_scene = aqara_mcp.control_demo_lighting(
+                "scene", "暖光", config_path=cfg_path, http_post=fake_post, cooldown_seconds=0.0
+            )
+            self.assertTrue(r_scene["ok"])
+            self.assertEqual(r_scene["demo_status"], "executed")
+            self.assertEqual(calls[-1], ("scene_run", {"scene_ids": ["sc_warm"]}))
+
+            # 3. 未授权场景严格拦截
+            r_unauth = aqara_mcp.control_demo_lighting(
+                "scene", "关闭全屋安防", config_path=cfg_path, http_post=fake_post
+            )
+            self.assertFalse(r_unauth["ok"])
+            self.assertEqual(r_unauth["demo_status"], "not_authorized")
+
+            # 4. 单灯开灯 + 亮度 + 色温组合控制与快速回读
+            calls.clear()
+            r_one = aqara_mcp.control_demo_lighting(
+                "light_on",
+                "客厅主灯",
+                brightness=80,
+                color_temperature=3000,
+                config_path=cfg_path,
+                http_post=fake_post,
+                cooldown_seconds=0.0,
+            )
+            self.assertTrue(r_one["ok"])
+            self.assertEqual(r_one["demo_status"], "executed")
+            self.assertEqual(
+                [c[1].get("attribute") for c in calls if c[0] == "device_status_control"],
+                ["on_off", "brightness", "color_temperature"],
+            )
+
+            # 5. 房间所有灯批量控制（「客厅所有灯」只操作客厅 2 盏灯，不动展区射灯）
+            calls.clear()
+            r_room = aqara_mcp.control_demo_lighting(
+                "light_off",
+                "客厅所有灯",
+                brightness=50,  # 关灯时必须被自动忽略
+                config_path=cfg_path,
+                http_post=fake_post,
+                cooldown_seconds=0.0,
+            )
+            self.assertTrue(r_room["ok"])
+            self.assertEqual(r_room["succeeded"], ["客厅主灯", "客厅灯带"])
+            ctrl_calls = [c[1] for c in calls if c[0] == "device_status_control"]
+            self.assertEqual(len(ctrl_calls), 2)
+            self.assertTrue(all(c["attribute"] == "on_off" and c["action"] == "off" for c in ctrl_calls))
+
+            # 6. 单独调节色温支持口语关键词「暖光」-> 3000K，缺参时追问
+            r_clarify = aqara_mcp.control_demo_lighting(
+                "light_adjust", "展柜射灯", config_path=cfg_path, http_post=fake_post
+            )
+            self.assertFalse(r_clarify["ok"])
+            self.assertEqual(r_clarify["demo_status"], "clarify")
+
+            calls.clear()
+            r_adj = aqara_mcp.control_demo_lighting(
+                "light_adjust",
+                "展柜射灯",
+                color_temperature="暖光",
+                config_path=cfg_path,
+                http_post=fake_post,
+                cooldown_seconds=0.0,
+            )
+            self.assertTrue(r_adj["ok"])
+            self.assertEqual(
+                calls[0],
+                ("device_status_control", {"device_ids": ["lt_spot"], "attribute": "color_temperature", "action": "set", "value": "3000"}),
+            )
+
+            # 7. 彩色灯带调色（支持中文“蓝色”“红色”与 #RRGGBB，并自动优先于误传色温）
+            calls.clear()
+            r_color = aqara_mcp.control_demo_lighting(
+                "light_adjust",
+                "客厅灯带",
+                color="蓝色",
+                color_temperature=4600,
+                brightness=70,
+                config_path=cfg_path,
+                http_post=fake_post,
+                cooldown_seconds=0.0,
+            )
+            self.assertTrue(r_color["ok"])
+            self.assertIn("蓝色", r_color["say"])
+            self.assertEqual(
+                [c[1] for c in calls if c[0] == "device_status_control"],
+                [
+                    {"device_ids": ["lt_strip"], "attribute": "brightness", "action": "set", "value": "70"},
+                    {"device_ids": ["lt_strip"], "attribute": "color", "action": "set", "value": "blue"},
+                ],
+            )
+
+            # 8. 实时状态查询（关着必须如实报关着，严禁猜开着）
+            def fake_status_off(url, body, headers, timeout):
+                return 200, json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "result": {
+                        "structuredContent": {
+                            "outputs": [
+                                ["endpoint id", "status"],
+                                ["lt_strip", {"online_offline": "online", "on_off": "off", "brightness": 55, "color": "红色"}],
+                            ]
+                        }
+                    },
+                })
+
+            r_st = aqara_mcp.control_demo_lighting(
+                "status", "客厅灯带", config_path=cfg_path, http_post=fake_status_off
+            )
+            self.assertTrue(r_st["ok"])
+            self.assertEqual(r_st["demo_status"], "queried")
+            self.assertIn("关着", r_st["say"])
+            self.assertNotIn("开着", r_st["say"])
+
+    def test_o5_config_includes_demo_lighting_tool_and_prompt(self) -> None:
+        cfg = o5_config_gen.build_o5_config(settings={"shop_name": "测试门店"})
+        tools = {t["name"]: t for t in cfg["tools"]["custom"]["http"]}
+        self.assertIn("demo_lighting", tools)
+        self.assertEqual(
+            tools["demo_lighting"]["parameters"]["properties"]["action"]["enum"],
+            ["list", "status", "scene", "light_on", "light_off", "light_adjust"],
+        )
+        self.assertIn("demo_lighting", cfg["foreground"]["taskPrompt"])
+        self.assertIn("边语音交流边控灯", cfg["foreground"]["taskPrompt"])
+
+    def test_web_demo_lighting_tool_endpoint_records_trace_and_keeps_session(self) -> None:
+        from greeter import notifier, presets, web_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            aqara_mcp.save_aqara_config(
+                {
+                    "mcp_url": "https://mcp.example.com/aqara",
+                    "token": "web-demo-secret",
+                    "demo_lighting_enabled": True,
+                    "demo_scenes": [{"id": "sc_warm", "name": "暖光模式"}],
+                    "demo_lights": [{"id": "lt_1", "name": "客厅主灯", "room": "客厅", "device_type": "Light"}],
+                },
+                config_path=data_dir / "aqara_mcp.json",
+            )
+            ended: list[str] = []
+            with storage.GreeterStorage(data_dir / "greeter.db") as st:
+                ctx = web_server.WebAppContext(
+                    storage=st,
+                    notifier=notifier.Notifier(),
+                    presets_module=presets,
+                    on_end_session=lambda s: ended.append(s),
+                    data_dir=data_dir,
+                )
+                srv = web_server.create_web_server(ctx, host="127.0.0.1", port=0)
+                srv.start_background()
+                try:
+                    import urllib.request
+
+                    base = f"http://127.0.0.1:{srv.bound_port}"
+                    req = urllib.request.Request(
+                        url=f"{base}/api/tools/demo_lighting",
+                        data=json.dumps({"action": "list"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        body = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(body["ok"])
+                    self.assertEqual(body["demo_status"], "ready")
+                    self.assertEqual(body["scenes"], ["暖光模式"])
+                    # 演示控灯绝不触发挂断/结束会话
+                    self.assertEqual(ended, [])
+                    traces = st.list_model_traces(limit=5)
+                    self.assertTrue(any(t["tool_name"] == "demo_lighting" for t in traces))
+                finally:
+                    srv.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

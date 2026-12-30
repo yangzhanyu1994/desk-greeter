@@ -28,7 +28,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from greeter import aqara_mcp, o5_config_gen, ocr_importer, presets
+from greeter import aqara_mcp, o5_config_gen, ocr_importer, presets, voice_wake
 from greeter.board_ui import BoardUI, BoardViewState, has_maix, hit_test
 from greeter.guard_logic import GuardConfig, GuardState, GuardStateMachine, compute_box_ratio
 from greeter.notifier import Notifier
@@ -318,6 +318,7 @@ class DeskGreeterApp:
         self._light_lock = threading.Lock()
         self._active_session_id: Optional[int] = None
         self._auto_wake_enabled: bool = _parse_bool(settings.get("auto_wake_enabled"), True)
+        self._voice_wake_enabled: bool = _parse_bool(settings.get("voice_wake_enabled"), True)
         self._last_active_tick_ui: float = 0.0
         self._last_active_matched_key: str = ""
         self._shop_confirm_action: str = ""
@@ -371,8 +372,49 @@ class DeskGreeterApp:
             data_dir=self.data_dir,
         )
         self.web_context.owner_relay.on_mic_mute = self._set_mic_mute
+        self._voice_wake = voice_wake.VoiceWakeListener(
+            wake_phrase=voice_wake.DEFAULT_WAKE_PHRASE,
+            enabled=self._voice_wake_enabled and not args.dry_run,
+            recognizer_fn=voice_wake.MapWakeRecognizer(
+                api_key_getter=self._resolve_map_api_key,
+                base_url_getter=self._resolve_map_base_url,
+            ),
+            log_fn=self._log,
+        )
         self.web_server = None
         self.busy_lock = BusyLock(args.busy_lock)
+
+    def _resolve_map_api_key(self) -> str:
+        """解析可用于短语音唤醒判别的面壁 MAP API Key（优先环境变量，其次设置与 o5_config）。"""
+        env_key = os.environ.get("MODELBEST_API_KEY", "").strip()
+        if env_key:
+            return env_key
+        try:
+            settings = _read_settings(self.storage)
+            key = str(settings.get("ocr_api_key") or "").strip()
+            if key:
+                return key
+        except Exception:
+            pass
+        try:
+            cfg = o5_config_gen._load_json_dict(self.o5_config_path) or {}
+            fg = cfg.get("foreground") if isinstance(cfg.get("foreground"), dict) else {}
+            return str(fg.get("apiKey") or cfg.get("apiKey") or "").strip()
+        except Exception:
+            return ""
+
+    def _resolve_map_base_url(self) -> str:
+        env_url = os.environ.get("MODELBEST_BASE_URL", "").strip()
+        if env_url:
+            return env_url
+        try:
+            settings = _read_settings(self.storage)
+            url = str(settings.get("ocr_base_url") or "").strip()
+            if url:
+                return url
+        except Exception:
+            pass
+        return ocr_importer.DEFAULT_MAP_BASE_URL
 
     def _set_mic_mute(self, muted: bool) -> None:
         """通过板端 ALSA 硬件开关 ADC MUTE 暂停/恢复麦克风收音（等待店长及播报回话期间防打断）。"""
@@ -399,6 +441,13 @@ class DeskGreeterApp:
         self._auto_wake_enabled = _parse_bool(
             settings.get("auto_wake_enabled"), self._auto_wake_enabled
         )
+        new_voice_wake = _parse_bool(
+            settings.get("voice_wake_enabled"), self._voice_wake_enabled
+        )
+        if new_voice_wake != self._voice_wake_enabled:
+            self._voice_wake_enabled = new_voice_wake
+            if hasattr(self, "_voice_wake"):
+                self._voice_wake.set_enabled(new_voice_wake)
         self.guard.update_config(
             min_box_ratio=_parse_float(settings.get("min_box_ratio"), self.guard.config.min_box_ratio),
             hold_seconds=_parse_float(settings.get("hold_seconds"), self.guard.config.hold_seconds),
@@ -674,6 +723,48 @@ class DeskGreeterApp:
             self._log(f"保存迎宾语音缓存失败: {exc}")
             return None
 
+    def _play_wake_chime(self) -> None:
+        """为「你好松果」语音唤醒播放 0.28s 柔和清脆双音提示音（纯标准库生成），避免长迎宾语导致首句落入 O5 建会话盲区。"""
+        aplay_bin = shutil.which("aplay")
+        if not aplay_bin:
+            return
+        chime_path = self.data_dir / "wake_chime_v1.wav"
+        if not chime_path.is_file() or chime_path.stat().st_size <= 44:
+            try:
+                import math
+                import struct
+                import wave
+
+                sr = 16000
+                frames = bytearray()
+                # 两个柔和正弦渐弱音符：E5(659Hz, 120ms) -> A5(880Hz, 160ms)
+                for freq, dur_ms in ((659.25, 120), (880.0, 160)):
+                    n = int(sr * dur_ms / 1000.0)
+                    for i in range(n):
+                        t = i / sr
+                        env = min(1.0, i / 120.0) * math.exp(-t * 14.0)
+                        val = int(11000 * env * math.sin(2.0 * math.pi * freq * t))
+                        frames.extend(struct.pack("<h", max(-32767, min(32767, val))))
+                chime_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = chime_path.with_suffix(".wav.tmp")
+                with wave.open(str(tmp), "wb") as wf:
+                    wf.setnchannels(1)
+                    wf.setsampwidth(2)
+                    wf.setframerate(sr)
+                    wf.writeframes(bytes(frames))
+                os.replace(tmp, chime_path)
+            except Exception as exc:
+                self._log(f"生成唤醒提示音失败: {exc}")
+                return
+        for args in ([aplay_bin, "-q", "-D", "plughw:0,1", str(chime_path)], [aplay_bin, "-q", str(chime_path)]):
+            try:
+                proc = subprocess.run(args, capture_output=True, timeout=5)
+                if proc.returncode == 0:
+                    time.sleep(0.05)
+                    return
+            except Exception:
+                continue
+
     def _play_welcome_greeting(self, settings: dict[str, Any], text_override: str = "") -> None:
         """在启动 O5 前通过 plughw:0,1 同步播报迎宾语，播完自动释放声卡供 O5 独占使用。"""
         aplay_bin = shutil.which("aplay")
@@ -699,7 +790,7 @@ class DeskGreeterApp:
                         guardrail_flag="aux_tts_channel",
                         latency_ms=elapsed_ms,
                     )
-                    time.sleep(0.4)
+                    time.sleep(0.05)
                     return
             except Exception:
                 continue
@@ -724,6 +815,9 @@ class DeskGreeterApp:
         welcome_override: str = "",
         pending_shop_action: Optional[str] = None,
     ) -> None:
+        # 移交声卡给 VoxCPM2 / o5-harness-rs 前，同步暂停待机语音唤醒释放 ALSA 麦克风
+        if hasattr(self, "_voice_wake"):
+            self._voice_wake.pause()
         # 新会话开始前确保硬件麦克风处于正常收音态，并清空上一轮商品核对卡
         self._set_mic_mute(False)
         self.web_context.set_pending_shop_action(pending_shop_action)
@@ -731,10 +825,22 @@ class DeskGreeterApp:
         self.web_context.set_last_matched_item(None)
         self._last_active_matched_key = ""
         self._ui.show(self._disp, self._build_view_state(settings))
+        # 先提前释放待机摄像头，再与迎宾语并行闪灯，缩短迎宾结束到 O5 建会话的等待盲区
+        self._release_camera_for_o5()
         self._trace_session("flash_start")
-        self._flash_welcome_light(0.35)
+        threading.Thread(
+            target=self._flash_welcome_light,
+            args=(0.35,),
+            name="welcome-flash",
+            daemon=True,
+        ).start()
         self._trace_session("welcome_start")
-        self._play_welcome_greeting(settings, text_override=welcome_override)
+        # 语音唤醒「你好松果」仅播 0.28s 清脆响应提示音并立刻拉起 O5，由 O5 就绪后主动问候，
+        # 彻底消除“迎宾语说完但 O5 还在 3-4s 建会话导致第一句口令丢失”的盲区；人形走近/触屏保留完整迎宾语。
+        if trigger_type == "voice_wake" and not welcome_override:
+            self._play_wake_chime()
+        else:
+            self._play_welcome_greeting(settings, text_override=welcome_override)
         self._trace_session("welcome_done")
         try:
             sess = self.storage.create_session(trigger_type=trigger_type)
@@ -786,6 +892,9 @@ class DeskGreeterApp:
             self._ui.show(self._disp, self._build_view_state(settings))
         else:
             self.guard.complete_standby(enter_cooldown=True)
+        # 退出 O5 回待机后恢复「你好松果」语音唤醒监听
+        if hasattr(self, "_voice_wake") and self._voice_wake_enabled:
+            self._voice_wake.resume()
 
     def run(self) -> int:
         """启动 DeskGreeter 主循环。"""
@@ -853,6 +962,7 @@ class DeskGreeterApp:
                     cam_fail_count = 0
 
             self._log("进入板端守门待机主循环。")
+            self._voice_wake.start()
 
             while not self._stop_event.is_set():
                 now = time.monotonic()
@@ -934,8 +1044,16 @@ class DeskGreeterApp:
                                             if target_action == "open_shop"
                                             else "已执行闭店场景，今天辛苦了"
                                         )
+                                        def _speak_shop_mode(cfg_snap: dict[str, Any], text_to_say: str) -> None:
+                                            self._voice_wake.pause()
+                                            try:
+                                                self._play_welcome_greeting(cfg_snap, text_to_say)
+                                            finally:
+                                                if self._voice_wake_enabled and self.guard.state == GuardState.STANDBY:
+                                                    self._voice_wake.resume()
+
                                         threading.Thread(
-                                            target=self._play_welcome_greeting,
+                                            target=_speak_shop_mode,
                                             args=(dict(settings), spoken),
                                             name="shop-mode-tts",
                                             daemon=True,
@@ -962,6 +1080,25 @@ class DeskGreeterApp:
                 if now - last_ui_refresh >= ui_interval:
                     self._ui.show(self._disp, self._build_view_state(settings))
                     last_ui_refresh = now
+
+                # 待机「你好松果」语音唤醒轮询（与近距人形、触屏三路并存）
+                if self._voice_wake_enabled and self.guard.state == GuardState.STANDBY:
+                    wake_hit = self._voice_wake.poll_triggered()
+                    if wake_hit is not None and self.guard.request_manual_trigger("voice_wake", now):
+                        self._log(
+                            f"语音唤醒触发 O5: phrase={wake_hit.get('phrase')} backend={wake_hit.get('backend')}"
+                        )
+                        self.web_context.record_trace(
+                            stage="standby_guard",
+                            model_name=str(wake_hit.get("backend") or "voice_wake"),
+                            deployment="松果 CAM 待机语音唤醒 -> o5-harness-rs",
+                            tool_name="voice_wake_trigger",
+                            input_summary=f"phrase={wake_hit.get('phrase')}",
+                            decision_summary="命中固定唤醒词「你好松果」，释放麦克风并进入实时音视频交互",
+                            guardrail_flag="aux_standby_guard",
+                        )
+                        self._run_o5_session("voice_wake", settings)
+                        continue
 
                 # 近距人形检测（受 auto_wake_enabled 开关控制）
                 if (
@@ -1012,6 +1149,8 @@ class DeskGreeterApp:
 
             return 0
         finally:
+            if hasattr(self, "_voice_wake"):
+                self._voice_wake.stop()
             self._set_mic_mute(False)
             self._close_hardware()
             if self.web_server is not None:

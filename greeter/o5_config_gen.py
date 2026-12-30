@@ -161,7 +161,7 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
 
     sections = [
         f"你是「{shop_name}」的桌面智能迎宾接待员，请使用简短、礼貌、适合语音播报的简体中文回答访客。",
-        f"开场说明：硬件在接通前已自动播报欢迎语（“{welcome}”），接入会话后无需再重复开场欢迎语，直接自然响应访客提问或举起的产品即可。",
+        f"开场说明：当刚刚接通会话且访客尚未说出具体需求时，请立刻主动用一句简短亲切的话开场（例如：“你好呀，我在，请问有什么可以帮您？”）；若访客已经在说话或举起产品，则直接回应不再重复打招呼。",
         f"基础信息（也可调用 get_shop_info 获取最新值）：营业时间：{hours}；地址：{address}；联系说明：{contact_note}",
         (
             "【严格报价与事实红线（禁止胡报价）】\n"
@@ -195,6 +195,14 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
             "- 严禁仅因为完成了一次商品查价就调用 end_session！查完价必须把价格和卖点完整告诉顾客并继续等待顾客下一句话；只有在顾客亲口明确说“再见 / 拜拜 / 先走了 / 不看了 / 谢谢不需要了”时，才先说一句简短送客语再调用 end_session。"
         ),
         (
+            "【展厅灯光实时演示（边语音交流边控灯，绝不中断对话）】\n"
+            "- 当顾客说“我想看一下灯光场景演示 / 演示一下灯光 / 看看灯的效果 / 体验一下开关调光”时，先调用 demo_lighting(action=\"list\") 获取已授权的灯光场景和单灯列表，再用自然亲切的语音主动询问：“您想看哪一盏灯，或者想体验哪种灯光效果？”并简要举例当前支持演示的灯或场景；\n"
+            "- 当顾客问某盏灯现在是开着还是关着、当前什么颜色/亮度时，必须先调用 demo_lighting(action=\"status\", target=...) 实时查询真实硬件状态并按返回如实作答，严禁凭记忆或猜测说“开着/关着”；\n"
+            "- 当顾客明确说出要体验的场景（如暖光、观影、明亮、关闭）或具体某盏灯/某个房间所有灯的开关、亮度、色温、彩色颜色（红/橙/黄/绿/青/蓝/紫/粉）时，直接静默调用 demo_lighting 执行，严禁在调用前先说“好的我这就为您切换”之类的过渡废话（避免两段语音叠加卡顿）；彩色灯带调红/蓝/绿/紫等颜色务必传 color 参数，不要用 color_temperature 替代；\n"
+            "- 演示控灯全程保持实时语音交流不中断，严禁因为控完一次灯就调用 end_session！拿到回执后只用一句简短口语（10-15 字）如实反馈结果，例如“客厅灯带已调成蓝色。”；\n"
+            "- 若工具返回 ambiguous（多盏灯/多场景重名），按候选列表礼貌追问顾客选哪一个；若返回 disabled、not_authorized 或 error，必须如实转述，严禁谎称灯已经打开或已切换。"
+        ),
+        (
             "【Aqara 门店开店 / 闭店场景（仅店长口令触发）】\n"
             "- 只有听到店长明确说“早上好松果，准备开始营业”或“开店营业”时，才调用 run_shop_scene(action=\"open_shop\")，启动开店场景并将门店切换为营业中；\n"
             "- 只有听到店长明确说“松果，下班了”“准备闭店”或“开始打烊”时，才调用 run_shop_scene(action=\"close_shop\")，启动闭店场景并将门店切换为已打烊；\n"
@@ -211,7 +219,7 @@ def render_task_prompt(settings: dict[str, Any] | None = None) -> str:
 
 
 def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, Any]]:
-    """生成 6 个对齐官方 o5-harness-rs 的 HTTP 自定义工具定义（含受控 run_shop_scene）。"""
+    """生成 7 个对齐官方 o5-harness-rs 的 HTTP 自定义工具定义（含受控 run_shop_scene 与 demo_lighting）。"""
     prefix = base_url.rstrip("/")
     return [
         {
@@ -363,6 +371,42 @@ def build_http_tools(base_url: str = DEFAULT_TOOLS_BASE_URL) -> list[dict[str, A
                 "additionalProperties": False,
             },
         },
+        {
+            "name": "demo_lighting",
+            "description": "在实时音视频接待中边交流边控制已授权的展厅灯光演示（支持查询可演示列表、切换已授权灯光场景、控制指定单灯或某房间全部白名单灯具的开关/亮度/色温/RGB彩色颜色）。调用前不要先说过渡废话，直接调用并按返回的 say 简短反馈，全程不中断对话。",
+            "url": f"{prefix}/demo_lighting",
+            "foreground": True,
+            "background": False,
+            "timeoutSeconds": 12,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "status", "scene", "light_on", "light_off", "light_adjust"],
+                        "description": "list=查询已授权的场景和灯具列表；status=实时查询指定灯具或全部授权灯当前开关/颜色/亮度；scene=切换灯光场景；light_on=开灯（可带亮度/色温/颜色）；light_off=关灯；light_adjust=调节亮度、色温或彩色颜色",
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "目标场景名称（如“暖光”“观影”“明亮”）、单灯名称（如“客厅灯带”），或“客厅所有灯 / 全部灯”（action=list 时可留空）",
+                    },
+                    "brightness": {
+                        "type": "integer",
+                        "description": "可选：亮度百分比 1-100（仅 light_on 或 light_adjust 时传入，关灯切勿传）",
+                    },
+                    "color_temperature": {
+                        "type": "integer",
+                        "description": "可选：色温开尔文 2700-6500（仅调节暖光/自然光/白光色温时传入；调红/蓝/绿/紫等彩色切勿传此项，应传 color）",
+                    },
+                    "color": {
+                        "type": "string",
+                        "description": "可选：彩色灯带/彩灯颜色，传英文标准色名（red/orange/yellow/green/cyan/blue/purple/pink/white）或中文颜色名（如“红色”“蓝色”“紫色”“绿色”）或 #RRGGBB；关灯切勿传",
+                    },
+                },
+                "required": ["action"],
+                "additionalProperties": False,
+            },
+        },
     ]
 
 
@@ -409,27 +453,26 @@ def build_o5_config(
         cfg_settings.get("output_volume", audio.get("outputVolume", DEFAULT_OUTPUT_VOLUME))
     )
     audio["outputVolume"] = out_vol
-    # 一体机防自打断保护：关闭 nearAgc（避免播报期把被衰减的回声再度放大），并按外放音量收紧门控
-    audio["micGateWhilePlaying"] = True
-    audio["residualEchoGuard"] = True
-    audio["nearAgc"] = False
-    if out_vol >= 20:
-        audio["gateTailMs"] = 700
-        audio["micDuckWhilePlaying"] = 0.08
-        if int(audio.get("inputVolume") or 85) > 65:
-            audio["inputVolume"] = 65
-    else:
-        audio["gateTailMs"] = 500
-        audio["micDuckWhilePlaying"] = 0.18
+    # 对齐 o5-harness-rs 1.1.14 官方 swref_axfixed 全双工回声消除黄金参数，
+    # 避免外部 micGateWhilePlaying/residualEchoGuard 叠加干扰导致播报尾音重建截断
+    audio["echoMode"] = "swref_axfixed"
+    audio["echoCancel"] = True
+    audio["micGateWhilePlaying"] = False
+    audio["residualEchoGuard"] = False
+    audio["nearAgc"] = True
+    audio["gateTailMs"] = 200
+    audio["micDuckWhilePlaying"] = 1.0
+    audio["inputVolume"] = 85
     merged["audio"] = audio
 
     video = merged.get("video")
     if isinstance(video, dict):
-        # 4:3 高清档位（960x720）+ 90 质量 + 8fps：单帧像素面积较 640x480 提升 2.25 倍，清晰读出包装小字（如 T1）且不增加带宽
-        video["width"] = max(int(video.get("width") or 0), 960)
-        video["height"] = max(int(video.get("height") or 0), 720)
-        video["jpegQuality"] = max(int(video.get("jpegQuality") or 0), 90)
-        video["fps"] = min(int(video.get("fps") or 8), 8)
+        # 对齐官方 4:3 轻量档位（512x384 @ 3fps, Q=68）：单帧约 15KB、上行约 45KB/s，
+        # 释放 Wi-Fi 信道消除 200ms+ 下行音频块间隙与播报滞后截断
+        video["width"] = 512
+        video["height"] = 384
+        video["jpegQuality"] = 68
+        video["fps"] = 3
         merged["video"] = video
 
     # 指向空显示喂流进程，由 DeskGreeter 主程序独占 2.4" 屏，避免与 feeder_display.py 争抢 VO 驱动

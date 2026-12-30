@@ -73,7 +73,7 @@ class O5SupervisorConfig:
     log_path: str = DEFAULT_O5_LOG_PATH
     idle_timeout: float = 35.0
     max_duration: float = 180.0
-    camera_release_wait: float = 0.4
+    camera_release_wait: float = 0.1
     terminate_timeout: float = 5.0
     cooldown_seconds: float = 5.0
     post_exit_wait: float = 0.3
