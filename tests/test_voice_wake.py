@@ -161,6 +161,14 @@ class VoiceWakeTests(unittest.TestCase):
         self.assertTrue(fake_proc.stdout.closed)
         self.assertIsNone(listener._capture_proc)
 
+    def test_maix_kws_far_field_defaults_and_clear_interval(self) -> None:
+        # 实测 1-2m 远场标准发音得分在 0.21-0.25，默认阈值须低于 0.22 且保留四音节以上词条
+        self.assertLessEqual(voice_wake.DEFAULT_MAIX_KWS_GATE, 0.20)
+        self.assertGreaterEqual(voice_wake.DEFAULT_MAIX_KWS_GATE, 0.15)
+        self.assertIn("ni3 hao3 song1 guo3", voice_wake.DEFAULT_WAKE_PINYIN)
+        self.assertIn("ni3 hao3 xiao3 song1 guo3", voice_wake.DEFAULT_WAKE_PINYIN)
+        self.assertGreaterEqual(voice_wake.DEFAULT_MAIX_KWS_CLEAR_FRAMES, 60)
+
 
 if __name__ == "__main__":
     unittest.main()

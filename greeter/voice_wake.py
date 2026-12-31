@@ -31,9 +31,15 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 DEFAULT_WAKE_PHRASE = "你好松果"
-DEFAULT_WAKE_PINYIN = ("ni3 hao3 song1 guo3", "song1 guo3 ni3 hao3")
+DEFAULT_WAKE_PINYIN = (
+    "ni3 hao3 song1 guo3",
+    "song1 guo3 ni3 hao3",
+    "ni3 hao3 xiao3 song1 guo3",
+)
 DEFAULT_MAIX_KWS_MODEL = "/root/models/am_3332_192_int8.mud"
-DEFAULT_MAIX_KWS_GATE = 0.35
+DEFAULT_MAIX_KWS_GATE = 0.18
+DEFAULT_MAIX_KWS_NEAR_GATE = 0.10
+DEFAULT_MAIX_KWS_CLEAR_FRAMES = 150
 DEFAULT_SAMPLE_RATE = 16000
 DEFAULT_FRAME_MS = 100
 DEFAULT_MIN_RMS = 650.0
@@ -659,6 +665,11 @@ class VoiceWakeListener:
                     if not raw_line:
                         break
                     line = raw_line.decode("utf-8", errors="ignore").strip()
+                    if line.startswith("WAKE_NEAR"):
+                        parts = line.split("\t")
+                        prob_s = parts[1] if len(parts) > 1 else ""
+                        self._log(f"待机语音唤醒接近阈值未触发: prob={prob_s}")
+                        continue
                     if not line.startswith("WAKE_HIT"):
                         continue
                     now_ts = time.monotonic()
@@ -686,6 +697,22 @@ class VoiceWakeListener:
                     time.sleep(0.5)
 
 
+def _ensure_board_mic_unmuted() -> None:
+    """KWS 启动前兜底解除板端硬件 ADC MUTE，防止异常会话残留静音。"""
+    if not shutil.which("amixer"):
+        return
+    try:
+        subprocess.run(
+            ["amixer", "-q", "cset", "name=ADC MUTE", "off"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
 def _run_maix_kws_cli(model_path: str, device: str, gate: float) -> int:
     """独立板端 NPU KWS 子进程入口（供 VoiceWakeListener 启动与内核级释放）。"""
     import signal
@@ -698,6 +725,8 @@ def _run_maix_kws_cli(model_path: str, device: str, gate: float) -> int:
 
     signal.signal(signal.SIGTERM, _handle_sig)
     signal.signal(signal.SIGINT, _handle_sig)
+
+    _ensure_board_mic_unmuted()
 
     from maix import err, nn  # type: ignore
 
@@ -713,28 +742,46 @@ def _run_maix_kws_cli(model_path: str, device: str, gate: float) -> int:
         return 2
 
     kw_list = list(DEFAULT_WAKE_PINYIN)
-    gates = [max(0.15, min(0.95, float(gate))) for _ in kw_list]
+    hit_gate = max(0.10, min(0.95, float(gate)))
+    cb_gate = min(hit_gate, DEFAULT_MAIX_KWS_NEAR_GATE)
+    cb_gates = [cb_gate for _ in kw_list]
     hit_flag = [False]
+    last_near_ts = [0.0]
 
     def _cb(probs: Any, _n: int) -> None:
         try:
-            vals = list(probs)
+            vals = [float(v) for v in probs]
         except Exception:
             return
-        for idx, p in enumerate(vals):
-            if idx < len(gates) and float(p) >= gates[idx]:
-                hit_flag[0] = True
-                print(f"WAKE_HIT\t{float(p):.3f}\t{DEFAULT_WAKE_PHRASE}", flush=True)
-                return
+        if not vals:
+            return
+        best = max(vals)
+        if best >= hit_gate:
+            hit_flag[0] = True
+            print(f"WAKE_HIT\t{best:.3f}\t{DEFAULT_WAKE_PHRASE}", flush=True)
+            return
+        now_ts = time.monotonic()
+        if best >= DEFAULT_MAIX_KWS_NEAR_GATE and (now_ts - last_near_ts[0]) >= 3.0:
+            last_near_ts[0] = now_ts
+            print(f"WAKE_NEAR\t{best:.3f}", flush=True)
 
-    if sp.kws(kw_list, gates, _cb, True) != err.Err.ERR_NONE:
+    if sp.kws(kw_list, cb_gates, _cb, True) != err.Err.ERR_NONE:
         return 3
 
     print("WAKE_READY", flush=True)
+    idle_frames = 0
     while running and not hit_flag[0]:
         frames = sp.run(1)
         if frames < 1:
             break
+        idle_frames += 1
+        # 长时间待机定期清理底层 CTC/AGC 缓存，防止状态漂移导致唤醒变迟钝
+        if idle_frames >= DEFAULT_MAIX_KWS_CLEAR_FRAMES and (time.monotonic() - last_near_ts[0]) >= 4.0:
+            try:
+                sp.clear()
+            except Exception:
+                pass
+            idle_frames = 0
     return 0
 
 
