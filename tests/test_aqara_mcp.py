@@ -274,7 +274,9 @@ class TestAqaraMcp(unittest.TestCase):
             ["open_shop", "close_shop"],
         )
         self.assertIn("早上好松果", cfg["foreground"]["taskPrompt"])
+        self.assertIn("开始营业", cfg["foreground"]["taskPrompt"])
         self.assertIn("松果，下班了", cfg["foreground"]["taskPrompt"])
+        self.assertIn("打印机", cfg["foreground"]["taskPrompt"])
 
         pass_cfg = o5_config_gen.build_passphrase_o5_config("close_shop", settings={"shop_name": "Aqara 测试店"})
         pass_tools = {t["name"] for t in pass_cfg["tools"]["custom"]["http"]}
