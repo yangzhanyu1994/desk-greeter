@@ -40,6 +40,8 @@ DEFAULT_MAIX_KWS_MODEL = "/root/models/am_3332_192_int8.mud"
 DEFAULT_MAIX_KWS_GATE = 0.18
 DEFAULT_MAIX_KWS_NEAR_GATE = 0.10
 DEFAULT_MAIX_KWS_CLEAR_FRAMES = 150
+DEFAULT_KWS_MIC_DIG_GAIN = 36
+DEFAULT_O5_MIC_DIG_GAIN = 15
 DEFAULT_SAMPLE_RATE = 16000
 DEFAULT_FRAME_MS = 100
 DEFAULT_MIN_RMS = 650.0
@@ -462,6 +464,9 @@ class VoiceWakeListener:
             self._capture_proc = None
             self._state_changed.set()
         self._terminate_proc(proc, timeout=timeout)
+        # 移交声卡给 O5 前将硬件数字录音增益还原为 O5 原厂安全值，避免影响回声消除
+        if self._use_maix_kws:
+            _set_board_mic_dig_gain(DEFAULT_O5_MIC_DIG_GAIN)
         self._segmenter.reset()
 
     def resume(self) -> None:
@@ -697,6 +702,24 @@ class VoiceWakeListener:
                     time.sleep(0.5)
 
 
+def _set_board_mic_dig_gain(gain: int) -> None:
+    """调节板端 ALSA 麦克风左右声道数字增益（待机 KWS 提振远场灵敏度，进 O5 前还原防回声）。"""
+    if not shutil.which("amixer"):
+        return
+    val = str(max(0, min(120, int(gain))))
+    for ctrl in ("name=RX LEFT DIG GAIN", "name=RX RIGHT DIG GAIN"):
+        try:
+            subprocess.run(
+                ["amixer", "-q", "cset", ctrl, val],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+                check=False,
+            )
+        except Exception:
+            pass
+
+
 def _ensure_board_mic_unmuted() -> None:
     """KWS 启动前兜底解除板端硬件 ADC MUTE，防止异常会话残留静音。"""
     if not shutil.which("amixer"):
@@ -727,62 +750,67 @@ def _run_maix_kws_cli(model_path: str, device: str, gate: float) -> int:
     signal.signal(signal.SIGINT, _handle_sig)
 
     _ensure_board_mic_unmuted()
+    kws_gain = int(os.environ.get("DESK_GREETER_KWS_MIC_GAIN", str(DEFAULT_KWS_MIC_DIG_GAIN)) or DEFAULT_KWS_MIC_DIG_GAIN)
+    _set_board_mic_dig_gain(kws_gain)
 
     from maix import err, nn  # type: ignore
 
-    sp = nn.Speech(model_path)
-    init_ok = False
-    for dev_try in (device, "plughw:0,0", "hw:0,0", "default"):
-        if not dev_try:
-            continue
-        if sp.init(nn.SpeechDevice.DEVICE_MIC, dev_try) == err.Err.ERR_NONE:
-            init_ok = True
-            break
-    if not init_ok:
-        return 2
+    try:
+        sp = nn.Speech(model_path)
+        init_ok = False
+        for dev_try in (device, "plughw:0,0", "hw:0,0", "default"):
+            if not dev_try:
+                continue
+            if sp.init(nn.SpeechDevice.DEVICE_MIC, dev_try) == err.Err.ERR_NONE:
+                init_ok = True
+                break
+        if not init_ok:
+            return 2
 
-    kw_list = list(DEFAULT_WAKE_PINYIN)
-    hit_gate = max(0.10, min(0.95, float(gate)))
-    cb_gate = min(hit_gate, DEFAULT_MAIX_KWS_NEAR_GATE)
-    cb_gates = [cb_gate for _ in kw_list]
-    hit_flag = [False]
-    last_near_ts = [0.0]
+        kw_list = list(DEFAULT_WAKE_PINYIN)
+        hit_gate = max(0.10, min(0.95, float(gate)))
+        cb_gate = min(hit_gate, DEFAULT_MAIX_KWS_NEAR_GATE)
+        cb_gates = [cb_gate for _ in kw_list]
+        hit_flag = [False]
+        last_near_ts = [0.0]
 
-    def _cb(probs: Any, _n: int) -> None:
-        try:
-            vals = [float(v) for v in probs]
-        except Exception:
-            return
-        if not vals:
-            return
-        best = max(vals)
-        if best >= hit_gate:
-            hit_flag[0] = True
-            print(f"WAKE_HIT\t{best:.3f}\t{DEFAULT_WAKE_PHRASE}", flush=True)
-            return
-        now_ts = time.monotonic()
-        if best >= DEFAULT_MAIX_KWS_NEAR_GATE and (now_ts - last_near_ts[0]) >= 3.0:
-            last_near_ts[0] = now_ts
-            print(f"WAKE_NEAR\t{best:.3f}", flush=True)
-
-    if sp.kws(kw_list, cb_gates, _cb, True) != err.Err.ERR_NONE:
-        return 3
-
-    print("WAKE_READY", flush=True)
-    idle_frames = 0
-    while running and not hit_flag[0]:
-        frames = sp.run(1)
-        if frames < 1:
-            break
-        idle_frames += 1
-        # 长时间待机定期清理底层 CTC/AGC 缓存，防止状态漂移导致唤醒变迟钝
-        if idle_frames >= DEFAULT_MAIX_KWS_CLEAR_FRAMES and (time.monotonic() - last_near_ts[0]) >= 4.0:
+        def _cb(probs: Any, _n: int) -> None:
             try:
-                sp.clear()
+                vals = [float(v) for v in probs]
             except Exception:
-                pass
-            idle_frames = 0
-    return 0
+                return
+            if not vals:
+                return
+            best = max(vals)
+            if best >= hit_gate:
+                hit_flag[0] = True
+                print(f"WAKE_HIT\t{best:.3f}\t{DEFAULT_WAKE_PHRASE}", flush=True)
+                return
+            now_ts = time.monotonic()
+            if best >= DEFAULT_MAIX_KWS_NEAR_GATE and (now_ts - last_near_ts[0]) >= 3.0:
+                last_near_ts[0] = now_ts
+                print(f"WAKE_NEAR\t{best:.3f}", flush=True)
+
+        if sp.kws(kw_list, cb_gates, _cb, True) != err.Err.ERR_NONE:
+            return 3
+
+        print("WAKE_READY", flush=True)
+        idle_frames = 0
+        while running and not hit_flag[0]:
+            frames = sp.run(1)
+            if frames < 1:
+                break
+            idle_frames += 1
+            # 长时间待机定期清理底层 CTC/AGC 缓存，防止状态漂移导致唤醒变迟钝
+            if idle_frames >= DEFAULT_MAIX_KWS_CLEAR_FRAMES and (time.monotonic() - last_near_ts[0]) >= 4.0:
+                try:
+                    sp.clear()
+                except Exception:
+                    pass
+                idle_frames = 0
+        return 0
+    finally:
+        _set_board_mic_dig_gain(DEFAULT_O5_MIC_DIG_GAIN)
 
 
 if __name__ == "__main__":

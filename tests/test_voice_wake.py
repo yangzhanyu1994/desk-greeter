@@ -168,6 +168,8 @@ class VoiceWakeTests(unittest.TestCase):
         self.assertIn("ni3 hao3 song1 guo3", voice_wake.DEFAULT_WAKE_PINYIN)
         self.assertIn("ni3 hao3 xiao3 song1 guo3", voice_wake.DEFAULT_WAKE_PINYIN)
         self.assertGreaterEqual(voice_wake.DEFAULT_MAIX_KWS_CLEAR_FRAMES, 60)
+        self.assertGreater(voice_wake.DEFAULT_KWS_MIC_DIG_GAIN, voice_wake.DEFAULT_O5_MIC_DIG_GAIN)
+        self.assertEqual(voice_wake.DEFAULT_O5_MIC_DIG_GAIN, 15)
 
 
 if __name__ == "__main__":

@@ -886,6 +886,8 @@ class DeskGreeterApp:
                     self._log(f"还原门店导购 O5 配置失败: {exc}")
         self._trace_session(f"o5_exit reason={result.end_reason} code={result.exit_code}")
         self.guard.begin_handoff_standby()
+        # 给 O5 子进程（含 feeder_camera.py）与 AX630C VI/IVPS 内核驱动留足回收时间，防重开摄像头报 0x800d0115
+        time.sleep(1.2 if result.needs_error_recover else 0.6)
 
         if result.needs_error_recover:
             self.guard.enter_error_recover(reason=result.error_message or result.end_reason)
