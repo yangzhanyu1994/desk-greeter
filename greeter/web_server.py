@@ -67,72 +67,87 @@ ADMIN_HTML = r"""<!DOCTYPE html>
 <title>DeskGreeter 门店接待管理台</title>
 <style>
   :root {
-    --bg: #f6f5f2;
+    --bg: #f4f2ec;
+    --bg-soft: #faf8f4;
     --card: #ffffff;
-    --obsidian: #0f1012;
-    --obsidian-card: #141518;
-    --gold: #d4af6e;
-    --gold-light: #ebd3a3;
-    --gold-deep: #9c7634;
-    --text: #1c1d21;
-    --muted: #6f7077;
-    --line: #e7e3da;
-    --primary: #141518;
-    --primary-hover: #24262b;
+    --obsidian: #101216;
+    --obsidian-card: #16181e;
+    --obsidian-soft: #22252e;
+    --gold: #c9a15a;
+    --gold-light: #e8cfa0;
+    --gold-deep: #8f6a27;
+    --gold-soft: rgba(201, 161, 90, 0.12);
+    --text: #181a1f;
+    --text-2: #3f434c;
+    --muted: #6c707a;
+    --line: #e6e2d8;
+    --line-strong: #d6d0c3;
+    --primary: #16181e;
+    --primary-hover: #272b35;
     --ok: #15803d;
     --ok-bg: #e7f6ec;
     --warn: #a16207;
-    --warn-bg: #fcf3db;
+    --warn-bg: #fdf4dc;
     --err: #b42318;
     --err-bg: #fdeceb;
-    --radius: 14px;
-    --shadow: 0 4px 18px rgba(15, 16, 18, 0.045);
+    --info: #1d4ed8;
+    --info-bg: #eaf1fe;
+    --radius: 16px;
+    --radius-sm: 10px;
+    --shadow: 0 2px 10px rgba(16, 18, 22, 0.04), 0 1px 2px rgba(16, 18, 22, 0.03);
+    --shadow-lg: 0 14px 32px rgba(16, 18, 22, 0.14);
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
     padding: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Source Han Sans CN", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Source Han Sans CN", sans-serif;
     background: var(--bg);
     color: var(--text);
-    line-height: 1.5;
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
   }
   header {
-    background: var(--obsidian);
+    background: linear-gradient(180deg, #121419 0%, #0e1014 100%);
     color: #f5f3ee;
-    padding: 13px 18px;
+    padding: 12px 20px;
     position: sticky;
     top: 0;
-    z-index: 20;
+    z-index: 30;
+    border-bottom: 1px solid rgba(201, 161, 90, 0.28);
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+  }
+  .header-inner {
+    max-width: 1120px;
+    margin: 0 auto;
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 12px;
-    border-bottom: 1px solid rgba(212, 175, 110, 0.3);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16);
+    gap: 14px;
+    flex-wrap: wrap;
   }
   .brand-wrap {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 11px;
     min-width: 0;
   }
   .brand-mark {
-    width: 28px;
-    height: 28px;
-    border-radius: 8px;
-    background: linear-gradient(135deg, rgba(212,175,110,0.22), rgba(212,175,110,0.06));
-    border: 1px solid rgba(212, 175, 110, 0.45);
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, rgba(201,161,90,0.26), rgba(201,161,90,0.06));
+    border: 1px solid rgba(201, 161, 90, 0.48);
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
     color: var(--gold-light);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.12);
   }
   header h1 {
     margin: 0;
-    font-size: 15px;
+    font-size: 15.5px;
     font-weight: 600;
     letter-spacing: 0.2px;
     white-space: nowrap;
@@ -141,24 +156,32 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   }
   .brand-sub {
     font-size: 10px;
-    letter-spacing: 1.4px;
+    letter-spacing: 1.5px;
     color: var(--gold);
     text-transform: uppercase;
-    line-height: 1.1;
+    line-height: 1.2;
+    margin-top: 1px;
+  }
+  .header-pills {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
   @keyframes pulseDot {
     0%, 100% { opacity: 1; transform: scale(1); }
-    50% { opacity: 0.45; transform: scale(0.86); }
+    50% { opacity: 0.42; transform: scale(0.84); }
   }
   .status-pill {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     font-size: 12px;
-    padding: 4px 11px;
+    font-weight: 500;
+    padding: 5px 12px;
     border-radius: 999px;
-    background: rgba(212, 175, 110, 0.12);
-    border: 1px solid rgba(212, 175, 110, 0.35);
+    background: rgba(201, 161, 90, 0.12);
+    border: 1px solid rgba(201, 161, 90, 0.34);
     color: var(--gold-light);
     white-space: nowrap;
   }
@@ -171,120 +194,428 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     animation: pulseDot 2.2s ease-in-out infinite;
   }
   .status-pill.active {
-    background: rgba(78, 197, 162, 0.14);
-    border-color: rgba(78, 197, 162, 0.45);
-    color: #9be5ce;
+    background: rgba(52, 211, 153, 0.14);
+    border-color: rgba(52, 211, 153, 0.45);
+    color: #a7f3d0;
   }
-  .status-pill.active::before {
-    background: #4ec5a2;
+  .status-pill.active::before { background: #34d399; }
+  .status-pill.shop-open {
+    background: rgba(52, 211, 153, 0.12);
+    border-color: rgba(52, 211, 153, 0.35);
+    color: #a7f3d0;
+    cursor: pointer;
   }
+  .status-pill.shop-open::before { background: #34d399; animation: none; }
+  .status-pill.shop-closed {
+    background: rgba(148, 163, 184, 0.14);
+    border-color: rgba(148, 163, 184, 0.32);
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+  .status-pill.shop-closed::before { background: #94a3b8; animation: none; }
+
   .container {
-    max-width: 960px;
+    max-width: 1120px;
     margin: 0 auto;
-    padding: 16px 14px 40px;
+    padding: 18px 16px 56px;
+  }
+  .tabs-wrap {
+    position: sticky;
+    top: 60px;
+    z-index: 20;
+    background: rgba(244, 242, 236, 0.92);
+    backdrop-filter: blur(8px);
+    padding: 4px 0 12px;
+    margin-bottom: 6px;
   }
   .tabs {
     display: flex;
     gap: 6px;
     overflow-x: auto;
+    scrollbar-width: none;
     padding: 5px;
-    margin-bottom: 14px;
-    background: #ece9e1;
-    border: 1px solid var(--line);
-    border-radius: 999px;
+    background: #e9e5db;
+    border: 1px solid var(--line-strong);
+    border-radius: 14px;
   }
+  .tabs::-webkit-scrollbar { display: none; }
   .tab-btn {
     flex: 1;
+    min-width: 92px;
     border: 1px solid transparent;
     background: transparent;
-    color: #4f5057;
-    padding: 8px 14px;
-    border-radius: 999px;
+    color: #4f525c;
+    padding: 9px 14px;
+    border-radius: 10px;
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
-    transition: all 0.18s ease;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: all 0.16s ease;
   }
+  .tab-btn:hover { color: var(--obsidian); background: rgba(255,255,255,0.55); }
   .tab-btn.active {
     background: var(--obsidian-card);
     color: var(--gold-light);
-    box-shadow: 0 2px 10px rgba(15, 16, 18, 0.18);
+    box-shadow: 0 3px 10px rgba(16, 18, 22, 0.18);
   }
-  .panel { display: none; }
+  .tab-btn svg { flex-shrink: 0; opacity: 0.88; }
+  .panel { display: none; animation: fadeIn 0.16s ease; }
   .panel.active { display: block; }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
   .card {
     background: var(--card);
     border: 1px solid var(--line);
     border-radius: var(--radius);
-    padding: 18px;
-    margin-bottom: 14px;
+    padding: 20px;
+    margin-bottom: 16px;
     box-shadow: var(--shadow);
+  }
+  .card-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
   }
   .card h2 {
     margin: 0 0 14px 0;
-    font-size: 15px;
+    font-size: 15.5px;
     font-weight: 600;
-    letter-spacing: 0.2px;
+    letter-spacing: 0.15px;
     display: flex;
     align-items: center;
     gap: 8px;
+    color: var(--obsidian);
   }
+  .card-head h2 { margin: 0; }
   .card h2::before {
     content: "";
-    width: 3px;
-    height: 14px;
+    width: 3.5px;
+    height: 15px;
     border-radius: 2px;
-    background: var(--gold);
+    background: linear-gradient(180deg, var(--gold-light), var(--gold-deep));
     display: inline-block;
+    flex-shrink: 0;
+  }
+  .card-sub {
+    font-size: 12.5px;
+    color: var(--muted);
+    margin: -6px 0 14px 0;
   }
   .card-flagship {
-    background: var(--obsidian-card);
-    border: 1px solid rgba(212, 175, 110, 0.34);
+    background: linear-gradient(145deg, #171920 0%, #111318 100%);
+    border: 1px solid rgba(201, 161, 90, 0.36);
     color: #f5f3ee;
-    box-shadow: 0 12px 28px rgba(15, 16, 18, 0.16);
+    box-shadow: var(--shadow-lg);
   }
-  .card-flagship h2 {
-    color: var(--gold-light);
-  }
-  .card-flagship .field label {
-    color: #e6e3dc;
-  }
-  .card-flagship .hint {
-    color: #9da1ac;
-  }
+  .card-flagship h2 { color: var(--gold-light); }
+  .card-flagship .field label { color: #e6e3dc; }
+  .card-flagship .hint { color: #9ea3af; }
   .card-flagship input[type="file"],
   .card-flagship textarea {
-    background: #1d1f24;
-    border: 1px solid #30333b;
+    background: #1e212a;
+    border: 1px solid #323643;
     color: #f5f3ee;
   }
-  .drop-zone {
-    border: 1px dashed rgba(212, 175, 110, 0.55);
+
+  /* 门店运行中枢栏 */
+  .command-bar {
+    background: linear-gradient(135deg, #16181e 0%, #1f222c 100%);
+    border: 1px solid rgba(201, 161, 90, 0.34);
+    border-radius: var(--radius);
+    padding: 16px 20px;
+    margin-bottom: 16px;
+    color: #f4f2ec;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    box-shadow: var(--shadow-lg);
+  }
+  .command-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .cmd-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #e4e1d8;
+  }
+  .cmd-chip strong { color: var(--gold-light); font-weight: 600; }
+  .cmd-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #94a3b8;
+  }
+  .cmd-dot.on { background: #34d399; }
+  .cmd-dot.warn { background: #f59e0b; }
+
+  /* 商业级 Toggle Switch */
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 11px 14px;
+    border: 1px solid var(--line);
     border-radius: 12px;
-    padding: 12px;
-    background: rgba(212, 175, 110, 0.05);
+    background: var(--bg-soft);
+    margin-bottom: 10px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .switch-row:hover { border-color: var(--line-strong); background: #fffdf9; }
+  .switch-text { min-width: 0; flex: 1; }
+  .switch-title { font-size: 13.5px; font-weight: 600; color: var(--text); display: block; }
+  .switch-desc { font-size: 12px; color: var(--muted); display: block; margin-top: 2px; }
+  .switch-control {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .switch-control input {
+    opacity: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    position: absolute;
+    inset: 0;
+    cursor: pointer;
+    z-index: 2;
+  }
+  .switch-track {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: #d2cec4;
+    transition: background 0.2s ease;
+  }
+  .switch-track::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+    transition: transform 0.2s ease;
+  }
+  .switch-control input:checked + .switch-track {
+    background: linear-gradient(135deg, #c9a15a, #a67c33);
+  }
+  .switch-control input:checked + .switch-track::after {
+    transform: translateX(20px);
+  }
+
+  /* 3 步配置向导卡片 */
+  .step-card {
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--card);
+    padding: 20px;
+    margin-bottom: 16px;
+    box-shadow: var(--shadow);
+  }
+  .step-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .step-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .step-num {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    background: var(--obsidian-card);
+    color: var(--gold-light);
+    font-size: 12px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    letter-spacing: 0.5px;
+    flex-shrink: 0;
+  }
+  .step-title { font-size: 15.5px; font-weight: 600; color: var(--obsidian); margin: 0; }
+  .step-desc { font-size: 12px; color: var(--muted); margin: 2px 0 0 0; }
+
+  /* 演示场景与照明分组列表 */
+  .demo-list-box {
+    max-height: 280px;
+    overflow-y: auto;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px;
+    background: var(--bg-soft);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .demo-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 9px;
+    background: #ffffff;
+    border: 1px solid var(--line);
+    margin-bottom: 6px;
+  }
+  .demo-item-row:last-child { margin-bottom: 0; }
+  .demo-item-row label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    cursor: pointer;
+    color: var(--text);
+    font-weight: 500;
+    flex: 1;
+    min-width: 0;
+  }
+  .demo-room-card {
+    background: #ffffff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+  .demo-room-card:last-child { margin-bottom: 0; }
+  .demo-room-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px dashed var(--line);
+  }
+  .mini-btn {
+    padding: 4px 9px;
+    font-size: 11.5px;
+    border-radius: 7px;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-soft);
+    color: var(--text-2);
+    cursor: pointer;
+    font-weight: 500;
+    transition: all 0.14s;
+  }
+  .mini-btn:hover { border-color: var(--gold); color: var(--gold-deep); background: #fffdf8; }
+  .mini-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  /* 折叠高级区 */
+  details.adv-box {
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--bg-soft);
+    padding: 10px 14px;
+    margin-top: 12px;
+  }
+  details.adv-box > summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-2);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  details.adv-box > summary::-webkit-details-marker { display: none; }
+  details.adv-box > summary::after {
+    content: "展开";
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--gold-deep);
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--gold-soft);
+  }
+  details.adv-box[open] > summary::after { content: "收起"; }
+  details.adv-box .adv-body { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
+
+  /* 底部吸顶保存条 */
+  .sticky-save-bar {
+    position: sticky;
+    bottom: 12px;
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    border-radius: 14px;
+    background: rgba(22, 24, 30, 0.94);
+    backdrop-filter: blur(8px);
+    border: 1px solid rgba(201, 161, 90, 0.36);
+    color: #f4f2ec;
+    box-shadow: 0 10px 28px rgba(16, 18, 22, 0.22);
+    margin-top: 8px;
+  }
+  .sticky-save-bar .save-tip { font-size: 12.5px; color: #cbd0da; }
+  .sticky-save-bar .save-tip.dirty { color: var(--gold-light); font-weight: 600; }
+
+  .drop-zone {
+    border: 1px dashed rgba(201, 161, 90, 0.55);
+    border-radius: 12px;
+    padding: 14px;
+    background: rgba(201, 161, 90, 0.05);
   }
   .drop-zone-head {
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--gold-light);
     margin-bottom: 8px;
+    font-weight: 500;
   }
   .live-match-card {
     display: flex;
     align-items: center;
     gap: 14px;
-    padding: 12px;
+    padding: 14px;
     border-radius: 12px;
-    background: #faf9f6;
+    background: var(--bg-soft);
     border: 1px solid var(--line);
   }
   .live-match-thumb {
-    width: 64px;
-    height: 64px;
+    width: 68px;
+    height: 68px;
     border-radius: 10px;
     background: #efede6;
     border: 1px solid var(--line);
@@ -295,76 +626,98 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     flex-shrink: 0;
     color: #9b9588;
   }
-  .live-match-thumb img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
+  .live-match-thumb img { width: 100%; height: 100%; object-fit: cover; }
   .live-match-info { min-width: 0; flex: 1; }
-  .live-match-name {
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--text);
-  }
-  .live-match-meta {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 4px;
-  }
-  .live-match-price {
-    font-size: 20px;
-    font-weight: 700;
-    color: var(--gold-deep);
-  }
-  .live-match-empty {
-    font-size: 13px;
-    color: var(--muted);
-    padding: 6px 2px;
-  }
+  .live-match-name { font-size: 15.5px; font-weight: 600; color: var(--text); }
+  .live-match-meta { display: flex; align-items: center; gap: 10px; margin-top: 5px; flex-wrap: wrap; }
+  .live-match-price { font-size: 21px; font-weight: 700; color: var(--gold-deep); }
+  .live-match-empty { font-size: 13px; color: var(--muted); padding: 10px 4px; }
+
   .stats-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 12px;
   }
   .stat-box {
     border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 14px 12px;
-    background: #faf9f6;
+    border-radius: 13px;
+    padding: 15px 14px;
+    background: linear-gradient(180deg, #ffffff 0%, #faf8f4 100%);
+    transition: border-color 0.15s;
   }
-  .stat-label { font-size: 12px; color: var(--muted); }
-  .stat-val { font-size: 24px; font-weight: 700; margin-top: 4px; color: var(--obsidian); }
-  .preset-row {
+  .stat-box:hover { border-color: var(--gold); }
+  .stat-label { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .stat-val { font-size: 26px; font-weight: 700; margin-top: 4px; color: var(--obsidian); letter-spacing: -0.5px; }
+  .stat-val.gold { color: var(--gold-deep); }
+
+  .review-kpi-row {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
     gap: 8px;
     margin-bottom: 12px;
   }
+  .review-kpi {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg-soft);
+    border: 1px solid var(--line);
+  }
+  .review-kpi .rk-l { font-size: 11.5px; color: var(--muted); }
+  .review-kpi .rk-v { font-size: 18px; font-weight: 700; color: var(--obsidian); margin-top: 2px; }
+  .review-report-box {
+    background: var(--bg-soft);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+    font-size: 13px;
+    color: var(--text-2);
+    white-space: pre-line;
+    line-height: 1.72;
+  }
+
+  .grid-2-desk {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 860px) {
+    .grid-2-desk { grid-template-columns: 1fr; }
+  }
+
+  .preset-row {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
+    margin-bottom: 10px;
+  }
   .preset-btn {
     border: 1px solid var(--line);
-    background: #faf9f6;
+    background: var(--bg-soft);
     color: var(--text);
-    padding: 11px 12px;
-    border-radius: 10px;
+    padding: 12px 14px;
+    border-radius: 12px;
     text-align: left;
     cursor: pointer;
     font-size: 13px;
-    transition: border-color 0.16s, background 0.16s;
+    transition: all 0.16s ease;
   }
   .preset-btn:hover {
     border-color: var(--gold);
     background: #fffdf8;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(201, 161, 90, 0.12);
   }
-  .preset-btn strong { display: block; margin-bottom: 2px; color: var(--obsidian); }
+  .preset-btn strong { display: block; margin-bottom: 3px; color: var(--obsidian); font-size: 13.5px; }
   .preset-btn span { font-size: 12px; color: var(--muted); }
-  .field { margin-bottom: 12px; }
+
+  .field { margin-bottom: 13px; }
   .field label {
     display: block;
     font-size: 13px;
     font-weight: 500;
     margin-bottom: 5px;
-    color: #34363d;
+    color: var(--text-2);
   }
   .field input[type="text"],
   .field input[type="url"],
@@ -373,43 +726,61 @@ ADMIN_HTML = r"""<!DOCTYPE html>
   .field select,
   .field textarea {
     width: 100%;
-    padding: 9px 11px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
     font-size: 14px;
     font-family: inherit;
     background: #fff;
     color: var(--text);
+    transition: border-color 0.15s, box-shadow 0.15s;
   }
   .field input:focus,
   .field select:focus,
   .field textarea:focus {
     outline: none;
     border-color: var(--gold);
-    box-shadow: 0 0 0 3px rgba(212, 175, 110, 0.16);
+    box-shadow: 0 0 0 3px rgba(201, 161, 90, 0.18);
   }
-  .field textarea { min-height: 76px; resize: vertical; }
-  input[type="range"] {
-    accent-color: #c59d54;
+  .field textarea { min-height: 78px; resize: vertical; }
+  .field.channel-active {
+    padding: 14px;
+    border-radius: 12px;
+    background: #fffdf8;
+    border: 1.5px solid var(--gold);
+    box-shadow: 0 4px 14px rgba(201, 161, 90, 0.1);
   }
-  input[type="checkbox"] {
-    accent-color: #c59d54;
+  .channel-badge {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--gold-deep);
+    background: var(--gold-soft);
+    padding: 2px 8px;
+    border-radius: 999px;
+    margin-left: 6px;
   }
-  .range-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
+
+  input[type="range"] { accent-color: #c59d54; }
+  input[type="checkbox"] { accent-color: #c59d54; }
+  .range-row { display: flex; align-items: center; gap: 10px; }
   .range-row input[type="range"] { flex: 1; }
-  .range-val { min-width: 58px; text-align: right; font-size: 13px; color: var(--gold-deep); font-weight: 600; }
+  .range-val { min-width: 56px; text-align: right; font-size: 13.5px; color: var(--gold-deep); font-weight: 700; }
+
   .row-2 {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 12px;
+    gap: 14px;
   }
-  @media (max-width: 640px) {
-    .row-2 { grid-template-columns: 1fr; }
+  .row-3 {
+    display: grid;
+    grid-template-columns: 1.6fr 1fr 1fr;
+    gap: 10px;
   }
+  @media (max-width: 680px) {
+    .row-2, .row-3 { grid-template-columns: 1fr; }
+  }
+
   .btn {
     display: inline-flex;
     align-items: center;
@@ -417,7 +788,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     gap: 6px;
     padding: 9px 16px;
     border-radius: 10px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--line-strong);
     background: #fff;
     color: var(--text);
     font-size: 13px;
@@ -426,95 +797,106 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     text-decoration: none;
     transition: all 0.15s ease;
   }
-  .btn:hover { border-color: #d1cbc0; background: #faf9f6; }
+  .btn:hover:not(:disabled) { border-color: #beb6a6; background: var(--bg-soft); }
+  .btn:disabled { opacity: 0.55; cursor: not-allowed; }
   .btn-primary {
     background: var(--obsidian-card);
     color: var(--gold-light);
     border-color: var(--obsidian-card);
   }
-  .btn-primary:hover {
-    background: #23252b;
-    border-color: #23252b;
-  }
+  .btn-primary:hover:not(:disabled) { background: #262a35; border-color: #262a35; }
   .btn-gold {
-    background: linear-gradient(135deg, #dfbf82, #c59d54);
-    color: #0f1012;
-    border-color: #c59d54;
+    background: linear-gradient(135deg, #e2c284, #c59b4d);
+    color: #101216;
+    border-color: #c59b4d;
     font-weight: 600;
   }
-  .btn-gold:hover {
-    background: linear-gradient(135deg, #e8cca0, #d4af6e);
-    border-color: #d4af6e;
-  }
+  .btn-gold:hover:not(:disabled) { background: linear-gradient(135deg, #ecd19b, #d2aa5e); border-color: #d2aa5e; }
   .btn-ghost-dark {
-    background: rgba(255, 255, 255, 0.06);
+    background: rgba(255, 255, 255, 0.07);
     color: var(--gold-light);
-    border: 1px solid rgba(212, 175, 110, 0.35);
+    border: 1px solid rgba(201, 161, 90, 0.38);
   }
-  .btn-ghost-dark:hover {
-    background: rgba(212, 175, 110, 0.16);
-    border-color: var(--gold);
-  }
-  .btn-danger {
-    color: var(--err);
-    border-color: #f3c8c4;
-    background: #fef5f4;
-  }
-  .actions {
+  .btn-ghost-dark:hover:not(:disabled) { background: rgba(201, 161, 90, 0.18); border-color: var(--gold); }
+  .btn-danger { color: var(--err); border-color: #f3c8c4; background: #fef5f4; }
+  .btn-danger:hover:not(:disabled) { background: #fde6e4; border-color: #eab0aa; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }
+
+  .filter-bar {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
-    margin-top: 10px;
+    gap: 6px;
+    margin-bottom: 12px;
   }
+  .filter-pill {
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--bg-soft);
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.14s;
+  }
+  .filter-pill:hover { border-color: var(--gold); color: var(--gold-deep); }
+  .filter-pill.active { background: var(--obsidian-card); color: var(--gold-light); border-color: var(--obsidian-card); }
+
   .toast {
     position: fixed;
     left: 50%;
-    transform: translateX(-50%);
-    bottom: 22px;
-    padding: 10px 18px;
+    transform: translateX(-50%) translateY(8px);
+    bottom: 24px;
+    padding: 11px 20px;
     border-radius: 999px;
     font-size: 13px;
+    font-weight: 500;
     background: var(--obsidian-card);
     color: var(--gold-light);
-    border: 1px solid rgba(212, 175, 110, 0.4);
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.28);
+    border: 1px solid rgba(201, 161, 90, 0.42);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.2s;
-    z-index: 50;
+    transition: opacity 0.2s, transform 0.2s;
+    z-index: 60;
     max-width: 90vw;
     text-align: center;
   }
-  .toast.show { opacity: 1; }
-  .toast.ok { border-color: rgba(78, 197, 162, 0.55); color: #bdf2e2; }
-  .toast.err { border-color: rgba(224, 108, 108, 0.6); color: #f8b4b4; }
-  .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13px;
-  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.ok { border-color: rgba(52, 211, 153, 0.55); color: #a7f3d0; }
+  .toast.err { border-color: rgba(248, 113, 113, 0.6); color: #fecaca; }
+
+  .hint { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.5; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td {
     border-bottom: 1px solid var(--line);
-    padding: 10px 6px;
+    padding: 11px 8px;
     text-align: left;
     vertical-align: middle;
   }
-  th { color: var(--muted); font-weight: 500; font-size: 12px; }
-  .table-wrap { overflow-x: auto; }
+  th {
+    color: var(--muted);
+    font-weight: 600;
+    font-size: 12px;
+    background: var(--bg-soft);
+  }
+  tbody tr:hover td { background: #fcfbf8; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+  .table-wrap table tr:last-child td { border-bottom: none; }
+
   .cat-thumb {
-    width: 48px;
-    height: 48px;
-    border-radius: 8px;
+    width: 46px;
+    height: 46px;
+    border-radius: 9px;
     object-fit: cover;
     border: 1px solid var(--line);
     background: #f2efe9;
     flex-shrink: 0;
   }
   .cat-thumb-empty {
-    width: 48px;
-    height: 48px;
-    border-radius: 8px;
+    width: 46px;
+    height: 46px;
+    border-radius: 9px;
     border: 1px solid var(--line);
     background: #f2efe9;
     color: #9e9788;
@@ -523,226 +905,265 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     justify-content: center;
     flex-shrink: 0;
   }
-  .price-gold {
-    color: var(--gold-deep);
-    font-weight: 700;
-    white-space: nowrap;
-  }
+  .price-gold { color: var(--gold-deep); font-weight: 700; white-space: nowrap; }
   .qr-preview {
     width: 168px;
     height: 168px;
     border: 1px dashed #d3cbb9;
-    border-radius: 10px;
+    border-radius: 12px;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: #faf9f6;
+    background: var(--bg-soft);
     overflow: hidden;
     color: var(--muted);
     font-size: 12px;
     margin-top: 8px;
   }
   .card-flagship .qr-preview {
-    background: #1d1f24;
-    border-color: rgba(212, 175, 110, 0.4);
-    color: #9da1ac;
+    background: #1e212a;
+    border-color: rgba(201, 161, 90, 0.4);
+    color: #9ea3af;
   }
   .qr-preview img { width: 100%; height: 100%; object-fit: contain; }
   .tag {
     display: inline-block;
-    padding: 3px 8px;
+    padding: 3px 9px;
     border-radius: 999px;
     font-size: 11px;
-    font-weight: 500;
+    font-weight: 600;
     background: #ece9e1;
-    color: #4f5057;
+    color: #4f525c;
     white-space: nowrap;
   }
   .tag.ok { background: var(--ok-bg); color: var(--ok); }
   .tag.warn { background: var(--warn-bg); color: var(--warn); }
   .tag.err { background: var(--err-bg); color: var(--err); }
+  .tag.info { background: var(--info-bg); color: var(--info); }
+
   .sim-reply {
     background: var(--obsidian-card);
     color: #f5f3ee;
-    border: 1px solid rgba(212, 175, 110, 0.45);
+    border: 1px solid rgba(201, 161, 90, 0.45);
     border-radius: 10px;
     padding: 12px 14px;
     font-size: 14px;
     line-height: 1.6;
   }
-  .sim-reply-label {
-    font-size: 11px;
-    letter-spacing: 0.6px;
-    color: var(--gold-light);
-    margin-bottom: 4px;
-    font-weight: 600;
-  }
+  .sim-reply-label { font-size: 11px; letter-spacing: 0.6px; color: var(--gold-light); margin-bottom: 4px; font-weight: 600; }
   .sim-meta {
     margin-top: 8px;
     font-size: 12px;
     color: var(--muted);
-    background: #faf9f6;
+    background: var(--bg-soft);
     border: 1px solid var(--line);
     border-radius: 8px;
     padding: 8px 10px;
   }
-  .sim-match-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin-top: 10px;
-  }
-  .sim-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 10px;
-  }
+  .sim-match-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .sim-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
   .sim-chat-log {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    max-height: 320px;
+    max-height: 300px;
     overflow-y: auto;
-    padding: 10px;
-    border-radius: 10px;
-    background: #faf9f6;
+    padding: 12px;
+    border-radius: 12px;
+    background: var(--bg-soft);
     border: 1px solid var(--line);
     margin-bottom: 10px;
   }
-  .sim-msg {
-    max-width: 92%;
-    padding: 10px 12px;
-    border-radius: 10px;
-    font-size: 13.5px;
-    line-height: 1.55;
-    word-break: break-word;
-  }
-  .sim-msg-user {
-    align-self: flex-end;
-    background: #efeae0;
-    color: var(--text);
-    border: 1px solid #dfd7c6;
-  }
-  .sim-msg-ai {
-    align-self: flex-start;
-    background: var(--obsidian-card);
-    color: #f5f3ee;
-    border: 1px solid rgba(212, 175, 110, 0.45);
-  }
-  .sim-msg-img {
-    display: block;
-    width: 72px;
-    height: 72px;
-    object-fit: cover;
-    border-radius: 6px;
-    margin-bottom: 6px;
-    border: 1px solid rgba(0, 0, 0, 0.08);
-  }
-  .sim-msg-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 6px;
-  }
+  .sim-msg { max-width: 90%; padding: 10px 13px; border-radius: 12px; font-size: 13.5px; line-height: 1.55; word-break: break-word; }
+  .sim-msg-user { align-self: flex-end; background: #eee8db; color: var(--text); border: 1px solid #dfd7c6; }
+  .sim-msg-ai { align-self: flex-start; background: var(--obsidian-card); color: #f5f3ee; border: 1px solid rgba(201, 161, 90, 0.42); }
+  .sim-msg-img { display: block; width: 72px; height: 72px; object-fit: cover; border-radius: 8px; margin-bottom: 6px; border: 1px solid rgba(0,0,0,0.08); }
+  .sim-msg-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
   .sim-play-btn {
-    background: rgba(212, 175, 110, 0.16);
+    background: rgba(201, 161, 90, 0.16);
     color: var(--gold-light);
-    border: 1px solid rgba(212, 175, 110, 0.4);
+    border: 1px solid rgba(201, 161, 90, 0.4);
     border-radius: 999px;
     padding: 3px 10px;
     font-size: 11px;
     cursor: pointer;
   }
-  .sim-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 10px;
-  }
+  .sim-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   .sim-chip {
-    background: #f4f1ea;
+    background: #f2eee4;
     color: #4f483b;
     border: 1px solid #e2dac9;
     border-radius: 999px;
-    padding: 4px 10px;
+    padding: 5px 11px;
     font-size: 12px;
     cursor: pointer;
+    transition: all 0.14s;
   }
-  .sim-chip:hover { border-color: var(--gold); color: var(--gold-deep); }
+  .sim-chip:hover { border-color: var(--gold); color: var(--gold-deep); background: #fffdf8; }
 </style>
 </head>
 <body>
 <header>
-  <div class="brand-wrap">
-    <div class="brand-mark" aria-hidden="true">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-        <path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/>
-      </svg>
+  <div class="header-inner">
+    <div class="brand-wrap">
+      <div class="brand-mark" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <path d="M12 3v18M7 8v8M17 8v8M3 11v2M21 11v2"/>
+        </svg>
+      </div>
+      <div style="min-width:0;">
+        <h1 id="headerTitle">DeskGreeter 门店接待管理台</h1>
+        <div class="brand-sub">AI CONCIERGE &amp; SMART STORE CONSOLE</div>
+      </div>
     </div>
-    <div style="min-width:0;">
-      <h1 id="headerTitle">DeskGreeter 门店接待管理台</h1>
-      <div class="brand-sub">AI CONCIERGE CONSOLE</div>
+    <div class="header-pills">
+      <span id="headerShopModePill" class="status-pill shop-open" title="点击前往智能家居开闭店控制">营业中</span>
+      <span id="runtimeStatus" class="status-pill">待机中</span>
     </div>
   </div>
-  <span id="runtimeStatus" class="status-pill">待机中</span>
 </header>
 
 <div class="container">
-  <div class="tabs">
-    <button class="tab-btn active" data-tab="dashboard">今日看板</button>
-    <button class="tab-btn" data-tab="traces">模型决策日志</button>
-    <button class="tab-btn" data-tab="shop">店铺与预设</button>
-    <button class="tab-btn" data-tab="catalog">商品与 OCR</button>
-    <button class="tab-btn" data-tab="notify">通知与硬件</button>
+  <div class="tabs-wrap">
+    <div class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="dashboard" role="tab">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span>今日总览</span>
+      </button>
+      <button class="tab-btn" data-tab="smarthome" role="tab">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>
+        <span>智能家居</span>
+      </button>
+      <button class="tab-btn" data-tab="catalog" role="tab">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/></svg>
+        <span>商品与建库</span>
+      </button>
+      <button class="tab-btn" data-tab="shop" role="tab">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <span>店铺设置</span>
+      </button>
+      <button class="tab-btn" data-tab="notify" role="tab">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+        <span>通知与硬件</span>
+      </button>
+      <button class="tab-btn" data-tab="traces" role="tab">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+        <span>决策日志</span>
+      </button>
+    </div>
   </div>
 
-  <!-- 今日看板 -->
+  <!-- 1. 今日总览 -->
   <section id="tab-dashboard" class="panel active">
-    <div class="card">
-      <h2>今日客流与留资概览</h2>
-      <div class="stats-grid">
-        <div class="stat-box">
-          <div class="stat-label">今日接待数</div>
-          <div class="stat-val" id="statSessions">0</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">今日留资数</div>
-          <div class="stat-val" id="statLeads">0</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">平均接待时长</div>
-          <div class="stat-val" id="statAvgDur">0s</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">在售商品数</div>
-          <div class="stat-val" id="statCatalog">0</div>
-        </div>
+    <div class="command-bar">
+      <div class="command-meta">
+        <span class="cmd-chip"><span class="cmd-dot on" id="cmdVoiceDot"></span>语音唤醒：<strong id="cmdVoiceText">你好松果 已开启</strong></span>
+        <span class="cmd-chip"><span class="cmd-dot on" id="cmdVisionDot"></span>近距人形：<strong id="cmdVisionText">已开启</strong></span>
+        <span class="cmd-chip"><span class="cmd-dot" id="cmdAqaraDot"></span>展厅控灯：<strong id="cmdAqaraText">读取中...</strong></span>
+        <span class="cmd-chip" id="syncHint">配置状态：已同步</span>
       </div>
-      <div class="actions">
-        <button class="btn" id="btnRefresh">刷新数据</button>
-        <a class="btn btn-primary" href="/api/leads/export.csv" download="leads.csv">导出留资 CSV</a>
-      </div>
-      <div class="hint" id="syncHint">配置状态：已同步</div>
-    </div>
-
-    <div class="card">
-      <h2>前台实时问价核对</h2>
-      <div id="liveMatchBox">
-        <div class="live-match-empty">前台待机中，客人举物问价时将在此实时呈现核对商品</div>
+      <div class="actions" style="margin-top:0;">
+        <button type="button" class="btn btn-ghost-dark" id="btnQuickGoSmartHome">智能家居与控灯</button>
+        <button type="button" class="btn btn-ghost-dark" id="btnRefresh">刷新数据</button>
+        <a class="btn btn-gold" href="/api/leads/export.csv" download="leads.csv">导出留资 CSV</a>
       </div>
     </div>
 
+    <div class="grid-2-desk">
+      <div class="card">
+        <h2>今日客流与留资概览</h2>
+        <div class="stats-grid">
+          <div class="stat-box">
+            <div class="stat-label">今日接待数</div>
+            <div class="stat-val" id="statSessions">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">今日留资数</div>
+            <div class="stat-val gold" id="statLeads">0</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">平均接待时长</div>
+            <div class="stat-val" id="statAvgDur">0s</div>
+          </div>
+          <div class="stat-box">
+            <div class="stat-label">在售商品数</div>
+            <div class="stat-val" id="statCatalog">0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>前台实时问价核对</h2>
+        <div id="liveMatchBox">
+          <div class="live-match-empty">前台待机中，客人举物问价时将在此实时呈现核对商品</div>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
-      <h2>模拟接待员 · 语音 + 拍照实测</h2>
-      <div class="sim-toolbar">
-        <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:12px;color:var(--text);">
-          <input id="simAutoSpeak" type="checkbox" checked>
-          AI 语音播报（面壁 VoxCPM2）
+      <div class="card-head">
+        <h2>经营复盘与留资盘点</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary" data-review-period="day" id="btnReviewDay">当日</button>
+          <button type="button" class="btn" data-review-period="week" id="btnReviewWeek">近7日周报</button>
+          <button type="button" class="btn" data-review-period="month" id="btnReviewMonth">本月汇总</button>
+          <button type="button" class="btn" id="btnRefreshReview">刷新</button>
+          <button type="button" class="btn" id="btnCopyReview">复制脱敏报表</button>
+        </div>
+      </div>
+      <div class="review-kpi-row" id="reviewKpiRow">
+        <div class="review-kpi"><div class="rk-l">周期接待</div><div class="rk-v" id="rkSessions">-</div></div>
+        <div class="review-kpi"><div class="rk-l">有效留资</div><div class="rk-v" id="rkLeads">-</div></div>
+        <div class="review-kpi"><div class="rk-l">留资转化率</div><div class="rk-v" id="rkConv">-</div></div>
+        <div class="review-kpi"><div class="rk-l">待跟进线索</div><div class="rk-v" id="rkPending">-</div></div>
+      </div>
+      <div id="dailyReviewBox" class="review-report-box">正在汇总接待人次、留资转化、待跟进线索、兴趣商品热度与选品缺口...</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>最近留资记录</h2>
+        <label style="display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-2);cursor:pointer;user-select:none;">
+          <input type="checkbox" id="privacyMaskToggle" checked>
+          <span>隐私脱敏展示（录屏/演示默认隐藏姓名、手机号与地址）</span>
         </label>
-        <button type="button" class="btn" id="btnSimClear" style="padding:5px 10px;font-size:12px;">清空对话</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>时间</th><th>姓名</th><th>联系方式</th><th>意向</th><th>通知状态</th></tr>
+          </thead>
+          <tbody id="leadsTbody">
+            <tr><td colspan="5" style="color:var(--muted);text-align:center;">暂无留资记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>最近接待会话</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>开始时间</th><th>唤醒方式</th><th>时长</th><th>结束原因</th><th>摘要</th></tr>
+          </thead>
+          <tbody id="sessionsTbody">
+            <tr><td colspan="5" style="color:var(--muted);text-align:center;">暂无接待记录</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>模拟接待员 · 语音与拍照实测</h2>
+        <div class="sim-toolbar" style="margin:0;">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:12.5px;color:var(--text-2);">
+            <input id="simAutoSpeak" type="checkbox" checked>
+            <span>VoxCPM2 语音播报</span>
+          </label>
+          <button type="button" class="btn" id="btnSimClear" style="padding:5px 11px;font-size:12px;">清空对话</button>
+        </div>
       </div>
       <div id="simChatLog" class="sim-chat-log">
         <div class="live-match-empty" style="padding:10px;">可以直接语音/打字咨询门店与商品，或拍一张商品照一起发问，AI 会查库报价并用 VoxCPM2 语音回答。</div>
@@ -780,289 +1201,175 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <audio id="simVoiceAudio" playsinline style="display:none"></audio>
       <div id="simAskResult" style="margin-top:12px;display:none"></div>
     </div>
-
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
-        <h2 style="margin:0;">经营复盘与留资盘点（日 / 周 / 月）</h2>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary" data-review-period="day" id="btnReviewDay">当日</button>
-          <button type="button" class="btn" data-review-period="week" id="btnReviewWeek">近7日周报</button>
-          <button type="button" class="btn" data-review-period="month" id="btnReviewMonth">本月汇总</button>
-          <button type="button" class="btn" id="btnRefreshReview">刷新</button>
-          <button type="button" class="btn" id="btnCopyReview">复制脱敏报表</button>
-        </div>
-      </div>
-      <div id="dailyReviewBox" class="hint" style="margin-top:0;white-space:pre-line;line-height:1.6;">正在汇总接待人次、留资转化、待跟进线索、兴趣商品热度与选品缺口...</div>
-    </div>
-
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px;">
-        <h2 style="margin:0;">最近留资记录</h2>
-        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#475569;cursor:pointer;user-select:none;">
-          <input type="checkbox" id="privacyMaskToggle" checked>
-          <span>隐私脱敏展示（录屏/演示默认隐藏姓名、手机号与地址）</span>
-        </label>
-      </div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>时间</th><th>姓名</th><th>联系方式</th><th>意向</th><th>通知状态</th></tr>
-          </thead>
-          <tbody id="leadsTbody">
-            <tr><td colspan="5" style="color:#64748b">暂无留资记录</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>最近接待会话</h2>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>开始时间</th><th>触发方式</th><th>时长</th><th>结束原因</th><th>摘要</th></tr>
-          </thead>
-          <tbody id="sessionsTbody">
-            <tr><td colspan="5" style="color:#64748b">暂无接待记录</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
   </section>
 
-  <!-- 模型决策日志（供评审复核与 3-5 秒录屏取证） -->
-  <section id="tab-traces" class="panel">
-    <div class="card">
-      <h2>模型分工与实时决策追踪</h2>
-      <div class="hint" style="margin-top:0;margin-bottom:10px;">
-        <strong>核心智能决策：</strong><code>MiniCPM-o-5.0</code>（云端全双工视听 + Function Call）、<code>MiniCPM-V-4.7-35B-A3B</code>（MAP API 拍照建档 / 价目表 OCR）、<code>MiniCPM5-15B-A2.5B</code>（模拟接待歧义追问）。<br>
-        <strong>辅助通道（不参与业务决策）：</strong><code>YOLO11n</code>（松果 CAM 端侧 NPU 离线人形守门）、<code>VoxCPM2</code>（MAP API 迎宾语音合成）。
-      </div>
-      <div class="stats-grid">
-        <div class="stat-box">
-          <div class="stat-label">MiniCPM 决策调用</div>
-          <div class="stat-val" id="traceMiniCpmCount">0</div>
+  <!-- 2. 智能家居（Aqara MCP 独立向导） -->
+  <section id="tab-smarthome" class="panel">
+    <div class="step-card">
+      <div class="step-head">
+        <div class="step-title-wrap">
+          <span class="step-num">01</span>
+          <div>
+            <h3 class="step-title">连接 Aqara 服务与门店家庭</h3>
+            <p class="step-desc">凭证仅保存在松果板私有加密目录（0600 权限），永不回显也不入库。</p>
+          </div>
         </div>
-        <div class="stat-box">
-          <div class="stat-label">防胡报价 / 转人工兜底</div>
-          <div class="stat-val" id="traceFallbackCount">0</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">留资 / 外呼触发</div>
-          <div class="stat-val" id="traceLeadCount">0</div>
-        </div>
-        <div class="stat-box">
-          <div class="stat-label">本地检索平均耗时</div>
-          <div class="stat-val" id="traceAvgLookupMs">0 ms</div>
-        </div>
-      </div>
-      <div class="actions">
-        <button class="btn" id="btnRefreshTraces">刷新日志</button>
-        <button class="btn" id="btnToggleTracePoll">自动刷新：开启 (3s)</button>
-        <a class="btn btn-primary" href="/api/traces/export.json" download="desk_greeter_model_traces.json">导出脱敏 JSON</a>
-        <a class="btn btn-gold" href="/api/traces/export.md" download="desk_greeter_model_traces.md">导出脱敏 Markdown</a>
-      </div>
-      <div class="hint" id="traceStatusHint">展示最近 50 条已自动脱敏的模型调用、SQLite 检索、防胡报价兜底与 AgentHand 外呼轨迹。</div>
-    </div>
-
-    <div class="card">
-      <h2>实时调用轨迹（最新在前）</h2>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>时间</th>
-              <th>模型与部署位置</th>
-              <th>工具 / 阶段</th>
-              <th>脱敏入参</th>
-              <th>决策与兜底判定</th>
-              <th>耗时</th>
-            </tr>
-          </thead>
-          <tbody id="tracesBody">
-            <tr><td colspan="6" style="text-align:center;color:var(--muted);">暂无调用轨迹，发起一次举物问价、留资或拍照上新后将实时显示</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <!-- 店铺与预设 -->
-  <section id="tab-shop" class="panel">
-    <div class="card">
-      <h2>行业预设一键填充</h2>
-      <div id="presetGrid" class="preset-row"></div>
-      <div class="hint">点击预设会填充下方表单，并可勾选是否同时导入示例商品；确认无误后点击保存生效。</div>
-    </div>
-
-    <div class="card">
-      <h2>店铺基础信息</h2>
-      <div class="row-2">
-        <div class="field">
-          <label for="shopName">店名</label>
-          <input id="shopName" type="text" placeholder="例如：Aqara智能家居门店">
-        </div>
-        <div class="field">
-          <label for="statusLabel">待机屏状态标签</label>
-          <input id="statusLabel" type="text" placeholder="例如：营业中">
+        <div id="aqaraConnBadges" style="display:flex;gap:6px;flex-wrap:wrap;">
+          <span class="tag" id="aqaraBadgeUrl">端点检测中</span>
+          <span class="tag" id="aqaraBadgeToken">Token 检测中</span>
         </div>
       </div>
       <div class="row-2">
         <div class="field">
-          <label for="businessHours">营业时间</label>
-          <input id="businessHours" type="text" placeholder="例如：09:00 - 21:00">
-        </div>
-        <div class="field">
-          <label for="voiceName">接待音色</label>
-          <input id="voiceName" type="text" placeholder="builtin:zh-female-bright">
-        </div>
-      </div>
-      <div class="field">
-        <label for="welcomeMessage">欢迎语</label>
-        <textarea id="welcomeMessage" placeholder="您好，欢迎光临，请问有什么可以帮您？"></textarea>
-      </div>
-      <div class="field">
-        <label for="shopAddress">门店地址 / 补充说明</label>
-        <input id="shopAddress" type="text" placeholder="例如：一楼沿街铺面，支持微信/支付宝">
-      </div>
-      <div class="field">
-        <label for="wifiInfo">Wi-Fi 信息（可选，兼容旧字段）</label>
-        <input id="wifiInfo" type="text" placeholder="例如：SSID / 密码">
-      </div>
-      <div class="row-2">
-        <div class="field">
-          <label for="wifiSsid">Wi-Fi 名称（SSID）</label>
-          <input id="wifiSsid" type="text" placeholder="例如：Shop-Guest-WiFi">
-        </div>
-        <div class="field">
-          <label for="wifiPassword">Wi-Fi 密码</label>
-          <input id="wifiPassword" type="text" placeholder="留空表示无密码">
-        </div>
-      </div>
-      <div class="field">
-        <label for="faqText">常见问题 FAQ（供 AI 准确应答）</label>
-        <textarea id="faqText" placeholder="停车说明、预约规则、售后政策等"></textarea>
-      </div>
-      <div class="actions">
-        <button class="btn btn-primary" id="btnSaveShop">保存店铺设置并同步</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>Aqara 门店场景 MCP（开店营业 / 闭店安防）</h2>
-      <div class="hint" style="margin-top:0;margin-bottom:10px;">
-        仅开放白名单两个场景：喊「早上好松果，准备开始营业」触发开店场景；喊「松果，下班了」触发闭店场景（关闭全屋灯光、摄像头安防就位）。Token 仅保存在板端私有 <code>data/aqara_mcp.json</code>，永不回显。
-      </div>
-      <div class="row-2">
-        <div class="field">
-          <label for="aqaraMcpUrl">Aqara MCP 地址（HTTPS）</label>
-          <input id="aqaraMcpUrl" type="text" placeholder="https://.../mcp">
+          <label for="aqaraMcpUrl">Aqara MCP 服务地址（HTTPS）</label>
+          <div style="display:flex;gap:6px;">
+            <input id="aqaraMcpUrl" type="text" placeholder="https://agent.aqara.com/open/mcp">
+            <button type="button" class="btn" id="btnFillOfficialAqaraUrl" style="white-space:nowrap;">填入官方地址</button>
+          </div>
         </div>
         <div class="field">
           <label for="aqaraMcpToken">Bearer Token（留空保持原值）</label>
-          <input id="aqaraMcpToken" type="password" placeholder="仅在本机输入，保存后不回显">
+          <input id="aqaraMcpToken" type="password" placeholder="粘贴 Aqara Agent Token，保存后不回显">
         </div>
       </div>
-      <div class="row-2">
-        <div class="field">
-          <label for="aqaraOpenSceneSelect">开店场景（open_shop · 下拉选择或手填 ID）</label>
-          <select id="aqaraOpenSceneSelect" style="margin-bottom:6px;">
-            <option value="">-- 拉取场景后从此处选择开店场景 --</option>
-          </select>
-          <input id="aqaraOpenScene" type="text" placeholder="场景 ID（选中下拉框自动填入）">
-        </div>
-        <div class="field">
-          <label for="aqaraCloseSceneSelect">闭店场景（close_shop · 下拉选择或手填 ID）</label>
-          <select id="aqaraCloseSceneSelect" style="margin-bottom:6px;">
-            <option value="">-- 拉取场景后从此处选择闭店场景 --</option>
-          </select>
-          <input id="aqaraCloseScene" type="text" placeholder="场景 ID（先仅绑独立展示灯，隔离安防）">
-        </div>
-      </div>
-      <div class="field">
-        <label for="aqaraVoicePassphrase">店长专属口令（可选，推荐设置；留空保持原值，永不回显）</label>
-        <input id="aqaraVoicePassphrase" type="password" placeholder="例如：火星一号 / 芝麻开门（语音触发开闭店前核验）">
-      </div>
-      <div class="field">
-        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-          <input type="checkbox" id="aqaraEnabled">
-          <span>启用 Aqara MCP 开店 / 闭店场景联动</span>
-        </label>
-        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:6px;">
-          <input type="checkbox" id="aqaraAllowVoice">
-          <span>允许语音口令直接触发开闭店场景（默认关闭，防访客误触发）</span>
-        </label>
-        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:6px;">
-          <input type="checkbox" id="aqaraClearPassphrase">
-          <span>保存时清空已设置的专属口令</span>
-        </label>
-        <div class="hint" id="aqaraStatusHint">状态：加载中...</div>
-      </div>
-      <div class="row-2">
-        <div class="field">
-          <label for="aqaraHomeSelect">门店家庭选择（多家庭账号请先拉取并手动切换）</label>
+      <div class="row-2" style="align-items:end;">
+        <div class="field" style="margin-bottom:0;">
+          <label for="aqaraHomeSelect">门店家庭选择（多家庭账号请先切换家庭）</label>
           <select id="aqaraHomeSelect">
             <option value="">-- 请先点击右侧「拉取家庭列表」 --</option>
           </select>
         </div>
-        <div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;">
+        <div class="actions" style="margin-top:0;">
           <button type="button" class="btn" id="btnFetchAqaraHomes">拉取家庭列表</button>
-          <button type="button" class="btn" id="btnSwitchAqaraHome">切换门店家庭</button>
+          <button type="button" class="btn btn-primary" id="btnSwitchAqaraHome">切换门店家庭并拉取设备</button>
         </div>
       </div>
-      <div class="actions" style="flex-wrap:wrap;gap:8px;">
-        <button type="button" class="btn btn-primary" id="btnSaveAqara">保存场景配置</button>
-        <button type="button" class="btn" id="btnFetchAqaraScenes">拉取场景列表</button>
-        <button type="button" class="btn" id="btnFetchAqaraLights">拉取照明设备</button>
-        <button type="button" class="btn" id="btnTestAqaraOpen">预览开店</button>
-        <button type="button" class="btn" id="btnTestAqaraClose">预览闭店</button>
-      </div>
-      <div class="hint" id="aqaraSceneListBox" style="margin-top:8px;"></div>
+      <div class="hint" id="aqaraStatusHint" style="margin-top:10px;">状态：加载中...</div>
+    </div>
 
-      <div style="border-top:1px solid var(--line);margin-top:14px;padding-top:12px;">
-        <h3 style="margin:0 0 8px 0;font-size:15px;">展厅实时灯光演示白名单（全双工边聊边控灯）</h3>
-        <div class="hint" style="margin-top:0;margin-bottom:8px;">
-          仅允许在实时语音交互中控制下方勾选的「演示灯光场景」与「授权照明灯具」（自动屏蔽门锁、安防与传感器）。拉取后可按房间一键全选灯具，点击上方「保存场景配置」生效。
+    <div class="step-card">
+      <div class="step-head">
+        <div class="step-title-wrap">
+          <span class="step-num">02</span>
+          <div>
+            <h3 class="step-title">门店开店营业 / 闭店打烊自动化</h3>
+            <p class="step-desc">绑定两个白名单场景，支持待机屏 8 秒双击确认、管理台预览执行或可选语音触发。</p>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn" id="btnTestAqaraOpen">预览并测试开店</button>
+          <button type="button" class="btn" id="btnTestAqaraClose">预览并测试闭店</button>
+        </div>
+      </div>
+
+      <label class="switch-row" for="aqaraEnabled">
+        <span class="switch-text">
+          <span class="switch-title">启用 Aqara 门店开店 / 闭店联动</span>
+          <span class="switch-desc">开启后，待机屏双击与管理台预览均可执行已绑定的开/闭店场景。</span>
+        </span>
+        <span class="switch-control"><input type="checkbox" id="aqaraEnabled"><span class="switch-track"></span></span>
+      </label>
+
+      <label class="switch-row" for="aqaraAllowVoice">
+        <span class="switch-text">
+          <span class="switch-title">允许全双工语音直接触发开闭店</span>
+          <span class="switch-desc">默认关闭以防访客误触发；开启后喊「开始营业 / 松果下班了」可语音执行。</span>
+        </span>
+        <span class="switch-control"><input type="checkbox" id="aqaraAllowVoice"><span class="switch-track"></span></span>
+      </label>
+
+      <div class="row-2" style="margin-top:12px;">
+        <div class="field">
+          <label for="aqaraOpenSceneSelect">开店场景（open_shop）</label>
+          <select id="aqaraOpenSceneSelect">
+            <option value="">-- 拉取场景后从此处选择开店场景 --</option>
+          </select>
         </div>
         <div class="field">
-          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
-            <input type="checkbox" id="aqaraDemoLightingEnabled">
-            <span>启用全双工实时语音控灯演示（支持切换场景与单灯开关 / 亮度 / 色温）</span>
-          </label>
+          <label for="aqaraCloseSceneSelect">闭店场景（close_shop）</label>
+          <select id="aqaraCloseSceneSelect">
+            <option value="">-- 拉取场景后从此处选择闭店场景 --</option>
+          </select>
         </div>
-        <div class="row-2">
-          <div class="field">
-            <label>授权演示灯光场景（多选）</label>
-            <div id="aqaraDemoScenesBox" style="max-height:180px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px;color:var(--muted);">
-              请先点击「拉取场景列表」，勾选需要语音演示的场景（如暖光、观影、明亮、关闭）。
+      </div>
+
+      <details class="adv-box">
+        <summary>语音口令保护与手动填写场景 ID（高级选项）</summary>
+        <div class="adv-body">
+          <div class="row-2">
+            <div class="field">
+              <label for="aqaraOpenScene">开店场景 ID（选中下拉框自动同步）</label>
+              <input id="aqaraOpenScene" type="text" placeholder="场景 ID">
+            </div>
+            <div class="field">
+              <label for="aqaraCloseScene">闭店场景 ID（建议隔离安防）</label>
+              <input id="aqaraCloseScene" type="text" placeholder="场景 ID">
             </div>
           </div>
           <div class="field">
-            <label>授权演示照明灯具（按房间分组，支持全选本房间）</label>
-            <div id="aqaraDemoLightsBox" style="max-height:180px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:13px;color:var(--muted);">
-              请先点击「拉取照明设备」，勾选需要授权语音控制的灯具（如某房间所有灯）。
-            </div>
+            <label for="aqaraVoicePassphrase">店长专属语音口令（可选，留空保持原值，永不回显）</label>
+            <input id="aqaraVoicePassphrase" type="password" placeholder="若不希望口令拦截，勾选下方清空即可">
+          </div>
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;color:var(--text-2);">
+            <input type="checkbox" id="aqaraClearPassphrase">
+            <span>保存时清空已设置的专属口令（设为无需口令直接执行）</span>
+          </label>
+        </div>
+      </details>
+    </div>
+
+    <div class="step-card">
+      <div class="step-head">
+        <div class="step-title-wrap">
+          <span class="step-num">03</span>
+          <div>
+            <h3 class="step-title">展厅实时语音控灯演示（全双工边聊边控灯）</h3>
+            <p class="step-desc">对话中途不中断，顾客可语音切换勾选的灯光场景，或控制白名单灯具开关、亮度、色温与 RGB 彩色。</p>
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span class="tag info" id="aqaraDemoCountBadge">已授权 0 场景 · 0 灯</span>
+          <button type="button" class="btn" id="btnFetchAqaraScenes">拉取场景列表</button>
+          <button type="button" class="btn" id="btnFetchAqaraLights">拉取照明设备</button>
+        </div>
+      </div>
+
+      <label class="switch-row" for="aqaraDemoLightingEnabled">
+        <span class="switch-text">
+          <span class="switch-title">启用全双工实时语音控灯演示</span>
+          <span class="switch-desc">仅放行下方勾选白名单，系统已代码级硬过滤门锁、摄像头、安防报警与传感器。</span>
+        </span>
+        <span class="switch-control"><input type="checkbox" id="aqaraDemoLightingEnabled"><span class="switch-track"></span></span>
+      </label>
+
+      <div class="hint" id="aqaraSceneListBox" style="margin:0 0 10px 0;"></div>
+
+      <div class="row-2">
+        <div class="field" style="margin-bottom:0;">
+          <label>授权演示灯光场景（勾选后可点「试一下」即时验证）</label>
+          <div id="aqaraDemoScenesBox" class="demo-list-box">
+            请先点击右上角「拉取场景列表」，勾选需要语音演示的场景（如暖光、观影、明亮、关闭）。
+          </div>
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label>授权演示照明灯具（按房间分组，支持「全选本房间」与单灯即时开关）</label>
+          <div id="aqaraDemoLightsBox" class="demo-list-box">
+            请先点击右上角「拉取照明设备」，勾选需要授权语音控制的灯具（如客厅所有灯）。
           </div>
         </div>
       </div>
     </div>
 
-    <div class="card">
-      <h2>老板微信二维码（待机屏右侧展示）</h2>
-      <input id="qrFileInput" type="file" accept="image/png">
-      <div class="hint">仅支持 PNG 格式，最大 2 MB。上传后自动更新板端 data/owner_qr.png。</div>
-      <div class="actions">
-        <button class="btn" id="btnUploadQr">上传二维码</button>
-      </div>
-      <div class="qr-preview" id="qrPreviewBox">尚未上传二维码</div>
+    <div class="sticky-save-bar">
+      <span class="save-tip" id="aqaraDirtyTip">修改完白名单或开关后，请点击右侧按钮保存生效。</span>
+      <button type="button" class="btn btn-gold" id="btnSaveAqara">保存智能家居配置</button>
     </div>
   </section>
 
-  <!-- 商品与 OCR -->
+  <!-- 3. 商品与建库 -->
   <section id="tab-catalog" class="panel">
-    <!-- 拍照说价 · 一键入库 -->
     <div class="card card-flagship">
-      <h2>拍照说价 · 一键入库</h2>
+      <h2>拍照说价 · 10 秒上新入库</h2>
       <div class="row-2">
         <div class="field">
           <div class="drop-zone">
@@ -1081,7 +1388,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         <div>
           <div class="field">
             <label for="quickAddNote">口语备注（价格 / 库存 / 卖点）</label>
-            <textarea id="quickAddNote" placeholder="例如：这个卖10元，只剩几个"></textarea>
+            <textarea id="quickAddNote" placeholder="例如：这个卖 299 元，有现货，支持智能联动"></textarea>
             <div class="actions" style="margin-top:6px;">
               <button type="button" class="btn btn-ghost-dark" id="btnVoiceNote">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1096,7 +1403,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           <div class="field">
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
               <input id="quickAddAutoSave" type="checkbox" checked>
-              识别后直接入库
+              <span>识别后直接入库</span>
             </label>
           </div>
         </div>
@@ -1107,11 +1414,11 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       <div class="hint" id="quickAddHint">拍照后会由视觉模型自动提取外观关键词（颜色/形状/材质/包装），便于后续举物问价命中。</div>
     </div>
 
-    <div class="card">
-      <h2>拍照上传价目表 OCR 建库</h2>
-      <div class="row-2">
+    <div class="grid-2-desk">
+      <div class="card">
+        <h2>价目表 OCR 批量建库</h2>
         <div class="field">
-          <label for="ocrFileInput">选择或拍摄价目表图片</label>
+          <label for="ocrFileInput">选择或拍摄门店纸质价目表</label>
           <input id="ocrFileInput" type="file" accept="image/*" capture="environment">
         </div>
         <div class="field">
@@ -1124,196 +1431,422 @@ ADMIN_HTML = r"""<!DOCTYPE html>
             <option value="MiniCPM-o-5.0"></option>
           </datalist>
         </div>
+        <div class="actions">
+          <button class="btn btn-primary" id="btnRunOcr">开始识别并预览</button>
+          <button class="btn btn-gold" id="btnSaveOcrBatch" style="display:none">将识别结果全部入库</button>
+        </div>
+        <div class="hint" id="ocrHint">需要环境变量或「通知与硬件」中配置 MAP API Key；识别结果可核对后再入库。</div>
+        <div id="ocrPreviewWrap" class="table-wrap" style="margin-top:10px;display:none">
+          <table>
+            <thead><tr><th>名称</th><th>分类</th><th>价格</th><th>状态</th><th>卖点</th></tr></thead>
+            <tbody id="ocrPreviewTbody"></tbody>
+          </table>
+        </div>
       </div>
-      <div class="actions">
-        <button class="btn btn-primary" id="btnRunOcr">开始识别并预览</button>
-        <button class="btn" id="btnSaveOcrBatch" style="display:none">将识别结果全部入库</button>
-      </div>
-      <div class="hint" id="ocrHint">需要环境变量或后台配置 MODELBEST_API_KEY；识别结果可核对后再入库。</div>
-      <div id="ocrPreviewWrap" class="table-wrap" style="margin-top:10px;display:none">
-        <table>
-          <thead><tr><th>名称</th><th>分类</th><th>价格</th><th>状态</th><th>卖点</th></tr></thead>
-          <tbody id="ocrPreviewTbody"></tbody>
-        </table>
+
+      <div class="card" id="itemEditorCard">
+        <div class="card-head">
+          <h2 id="itemEditorTitle">新增 / 编辑商品</h2>
+          <span class="tag" id="itemEditorBadge">新建模式</span>
+        </div>
+        <input id="itemId" type="hidden">
+        <div class="row-2">
+          <div class="field">
+            <label for="itemName">商品名称 *</label>
+            <input id="itemName" type="text" placeholder="例如：Aqara 网关 M200">
+          </div>
+          <div class="field">
+            <label for="itemAliases">别名 / 型号关键词（逗号分隔）</label>
+            <input id="itemAliases" type="text" placeholder="例如：M200,多模网关">
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="itemCategory">分类</label>
+            <input id="itemCategory" type="text" placeholder="例如：网关 / 传感器 / 照明">
+          </div>
+          <div class="field">
+            <label for="itemPrice">标价</label>
+            <input id="itemPrice" type="text" placeholder="例如：499元/个 或 待确认">
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="itemStock">库存状态</label>
+            <select id="itemStock">
+              <option value="在售">在售</option>
+              <option value="紧张">紧张</option>
+              <option value="售罄">售罄</option>
+              <option value="待确认">待确认</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="itemHighlights">核心卖点 / 备注</label>
+            <input id="itemHighlights" type="text" placeholder="例如：支持 Matter 与 Zigbee3.0">
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" id="btnSaveItem">保存商品</button>
+          <button class="btn" id="btnResetItem">清空表单</button>
+        </div>
       </div>
     </div>
 
     <div class="card">
-      <h2>新增 / 编辑商品</h2>
-      <input id="itemId" type="hidden">
-      <div class="row-2">
-        <div class="field">
-          <label for="itemName">商品名称 *</label>
-          <input id="itemName" type="text" placeholder="例如：美式咖啡">
-        </div>
-        <div class="field">
-          <label for="itemAliases">别名（逗号分隔）</label>
-          <input id="itemAliases" type="text" placeholder="例如：冰美式,黑咖啡">
-        </div>
+      <div class="card-head">
+        <h2>门店商品库</h2>
+        <span class="tag info" id="catalogCountBadge">共 0 款商品</span>
       </div>
-      <div class="row-2">
-        <div class="field">
-          <label for="itemCategory">分类</label>
-          <input id="itemCategory" type="text" placeholder="例如：咖啡">
+      <div class="row-3" style="margin-bottom:12px;">
+        <div class="field" style="margin-bottom:0;">
+          <input id="catalogSearch" type="text" placeholder="按商品名称、型号、别名或卖点即时搜索...">
         </div>
-        <div class="field">
-          <label for="itemPrice">价格</label>
-          <input id="itemPrice" type="text" placeholder="例如：22元 / 待确认">
+        <div class="field" style="margin-bottom:0;">
+          <select id="catalogCategoryFilter">
+            <option value="">全部分类</option>
+          </select>
         </div>
-      </div>
-      <div class="row-2">
-        <div class="field">
-          <label for="itemStock">库存状态</label>
-          <select id="itemStock">
+        <div class="field" style="margin-bottom:0;">
+          <select id="catalogStockFilter">
+            <option value="">全部库存状态</option>
             <option value="在售">在售</option>
             <option value="紧张">紧张</option>
             <option value="售罄">售罄</option>
             <option value="待确认">待确认</option>
           </select>
         </div>
-        <div class="field">
-          <label for="itemHighlights">卖点 / 备注</label>
-          <input id="itemHighlights" type="text" placeholder="例如：可选热/冰，中浅烘">
-        </div>
-      </div>
-      <div class="actions">
-        <button class="btn btn-primary" id="btnSaveItem">保存商品</button>
-        <button class="btn" id="btnResetItem">清空表单</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>当前商品库</h2>
-      <div class="field">
-        <input id="catalogSearch" type="text" placeholder="输入名称、别名或分类过滤...">
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>名称</th><th>分类</th><th>价格</th><th>状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>商品与型号</th><th>分类</th><th>标价</th><th>状态</th><th style="width:140px;">操作</th></tr></thead>
           <tbody id="catalogTbody">
-            <tr><td colspan="5" style="color:#64748b">暂无商品数据</td></tr>
+            <tr><td colspan="5" style="color:var(--muted);text-align:center;">暂无商品数据</td></tr>
           </tbody>
         </table>
+      </div>
+      <div class="actions" id="catalogPagerWrap" style="justify-content:center;display:none;">
+        <button type="button" class="btn" id="btnCatalogLoadMore">加载更多商品</button>
       </div>
     </div>
   </section>
 
-  <!-- 通知与硬件 -->
+  <!-- 4. 店铺设置 -->
+  <section id="tab-shop" class="panel">
+    <div class="card">
+      <h2>店铺基础档案与迎宾话术</h2>
+      <div class="row-2">
+        <div class="field">
+          <label for="shopName">门店名称</label>
+          <input id="shopName" type="text" placeholder="例如：Aqara 智能家居体验店">
+        </div>
+        <div class="field">
+          <label for="statusLabel">当前营业状态标签</label>
+          <input id="statusLabel" type="text" list="shopStatusList" placeholder="例如：营业中 / 已打烊">
+          <datalist id="shopStatusList">
+            <option value="营业中"></option>
+            <option value="已打烊"></option>
+            <option value="店长外出·自动接待中"></option>
+          </datalist>
+        </div>
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="businessHours">营业时间</label>
+          <input id="businessHours" type="text" placeholder="例如：09:00 - 21:00">
+        </div>
+        <div class="field">
+          <label for="voiceName">AI 接待音色</label>
+          <input id="voiceName" type="text" list="voiceList" placeholder="builtin:zh-female-bright">
+          <datalist id="voiceList">
+            <option value="builtin:zh-female-bright"></option>
+            <option value="builtin:ref_minicpm_signature_fix.wav"></option>
+          </datalist>
+        </div>
+      </div>
+      <div class="field">
+        <label for="welcomeMessage">走近唤醒本地迎宾语（VoxCPM2 预合成缓存）</label>
+        <textarea id="welcomeMessage" placeholder="你好呀，我是松果店长，有什么可以帮你的"></textarea>
+      </div>
+      <div class="field">
+        <label for="shopAddress">门店地址 / 付款与服务说明</label>
+        <input id="shopAddress" type="text" placeholder="例如：一楼沿街铺面，支持上门安装与定制方案">
+      </div>
+      <div class="row-2">
+        <div class="field">
+          <label for="wifiSsid">客用 Wi-Fi 名称（供 AI 语音回答顾客询问）</label>
+          <input id="wifiSsid" type="text" placeholder="例如：Shop-Guest-WiFi">
+        </div>
+        <div class="field">
+          <label for="wifiPassword">客用 Wi-Fi 密码</label>
+          <input id="wifiPassword" type="text" placeholder="留空表示无密码">
+        </div>
+      </div>
+      <div class="field">
+        <label for="faqText">门店常见问题 FAQ（供 AI 准确应答）</label>
+        <textarea id="faqText" placeholder="停车说明、上门勘测预约规则、售后质保政策等"></textarea>
+      </div>
+      <details class="adv-box">
+        <summary>行业一键预设与兼容字段</summary>
+        <div class="adv-body">
+          <div class="field">
+            <label>快速套用行业预设模板（仅填充表单，需点底部保存生效）</label>
+            <div id="presetGrid" class="preset-row"></div>
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label for="wifiInfo">Wi-Fi 文本信息（旧版兼容字段，通常留空即可）</label>
+            <input id="wifiInfo" type="text" placeholder="例如：SSID / 密码">
+          </div>
+        </div>
+      </details>
+      <div class="actions">
+        <button class="btn btn-gold" id="btnSaveShop">保存店铺设置并同步</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>老板微信二维码（待机屏右侧展示）</h2>
+      <div class="row-2" style="align-items:center;">
+        <div>
+          <div class="field">
+            <label for="qrFileInput">上传 PNG 格式微信二维码（最大 2 MB）</label>
+            <input id="qrFileInput" type="file" accept="image/png">
+          </div>
+          <div class="hint">上传后自动同步到松果 CAM 待机屏幕，顾客可直接扫码联系店长。</div>
+          <div class="actions">
+            <button class="btn btn-primary" id="btnUploadQr">上传并更新二维码</button>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:center;">
+          <div class="qr-preview" id="qrPreviewBox" style="margin-top:0;">尚未上传二维码</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5. 通知与硬件 -->
   <section id="tab-notify" class="panel">
     <div class="card">
-      <h2>老板通知 Webhook 配置</h2>
+      <div class="card-head">
+        <h2>老板通知与 AI 电话回话</h2>
+        <span class="tag ok" id="notifyActiveTag">当前主通道：AgentHand AI 电话</span>
+      </div>
+      <p class="card-sub">顾客留资或请求联系店长时，自动通过下方选定的主通道即时触达；其他备用通道已收纳至折叠区。</p>
+
       <div class="field">
         <label for="notifyChannel">默认主通知通道</label>
         <select id="notifyChannel">
-          <option value="agenthand">AgentHand AI 电话（接待时可转达店长回复）</option>
+          <option value="agenthand">AgentHand AI 电话（推荐 · 支持店长口头回复实时转告顾客）</option>
           <option value="pushplus">个人微信（PushPlus）</option>
           <option value="serverchan">个人微信（Server酱）</option>
-          <option value="feishu">飞书机器人</option>
-          <option value="wecom">企业微信机器人</option>
-          <option value="dingtalk">钉钉机器人</option>
+          <option value="feishu">飞书机器人 Webhook</option>
+          <option value="wecom">企业微信机器人 Webhook</option>
+          <option value="dingtalk">钉钉机器人 Webhook</option>
           <option value="webhook">通用 HTTP Webhook</option>
         </select>
       </div>
-      <div class="field">
-        <label for="agenthandPhone">AgentHand 接听手机号（收到留资时自动拨打此号码）</label>
-        <input id="agenthandPhone" type="text" placeholder="例如 13800138000 或已保存联系人姓名">
-        <div class="hint">接听时请说「告诉客户，下午三点可以上门」。仅向当前顾客转达，最长等待 70 秒。测试通知只验证外呼。</div>
+
+      <div id="primaryChannelSlot">
+        <div class="field channel-field" data-channel="agenthand">
+          <label for="agenthandPhone">AgentHand 接听手机号或联系人 <span class="channel-badge">当前主通道</span></label>
+          <input id="agenthandPhone" type="text" placeholder="例如 13800138000 或已保存联系人姓名">
+          <div class="hint">拨通后直接口述答复即可（例如「可以，下午三点上门」），等待期间松果会自动开启硬件静音防杂音打断，最长等待 60 秒。</div>
+        </div>
       </div>
-      <div class="field">
-        <label for="pushplusUrl">PushPlus Token（或完整推送 URL，微信扫码获取）</label>
-        <input id="pushplusUrl" type="text" placeholder="直接粘贴 32 位 Token 或 https://www.pushplus.plus/send?token=...">
-      </div>
-      <div class="field">
-        <label for="serverchanUrl">Server酱 SendKey（或完整推送 URL）</label>
-        <input id="serverchanUrl" type="text" placeholder="直接粘贴 SCT... 或 https://sctapi.ftqq.com/SCT....send">
-      </div>
-      <div class="field">
-        <label for="feishuUrl">飞书 Webhook URL</label>
-        <input id="feishuUrl" type="url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/...">
-      </div>
-      <div class="field">
-        <label for="wecomUrl">企业微信 Webhook URL</label>
-        <input id="wecomUrl" type="url" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
-      </div>
-      <div class="field">
-        <label for="dingtalkUrl">钉钉 Webhook URL</label>
-        <input id="dingtalkUrl" type="url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=...">
-      </div>
-      <div class="field">
-        <label for="genericWebhookUrl">通用 Webhook URL</label>
-        <input id="genericWebhookUrl" type="url" placeholder="https://example.com/hook">
-      </div>
-      <div class="field">
-        <label for="ocrApiKey">MAP API Key（仅用于后台 OCR，可留空使用环境变量）</label>
-        <input id="ocrApiKey" type="password" placeholder="留空则保留现有值或环境变量 MODELBEST_API_KEY">
-      </div>
+
+      <details class="adv-box" id="otherChannelsDetails">
+        <summary>配置其他备用通知通道（微信 / 飞书 / 企微 / 钉钉 / Webhook）</summary>
+        <div class="adv-body" id="otherChannelsSlot">
+          <div class="field channel-field" data-channel="pushplus">
+            <label for="pushplusUrl">PushPlus Token（或完整推送 URL）</label>
+            <input id="pushplusUrl" type="text" placeholder="直接粘贴 32 位 Token 或 https://www.pushplus.plus/send?token=...">
+          </div>
+          <div class="field channel-field" data-channel="serverchan">
+            <label for="serverchanUrl">Server酱 SendKey（或完整推送 URL）</label>
+            <input id="serverchanUrl" type="text" placeholder="直接粘贴 SCT... 或 https://sctapi.ftqq.com/SCT....send">
+          </div>
+          <div class="field channel-field" data-channel="feishu">
+            <label for="feishuUrl">飞书 Webhook URL</label>
+            <input id="feishuUrl" type="url" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/...">
+          </div>
+          <div class="field channel-field" data-channel="wecom">
+            <label for="wecomUrl">企业微信 Webhook URL</label>
+            <input id="wecomUrl" type="url" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
+          </div>
+          <div class="field channel-field" data-channel="dingtalk">
+            <label for="dingtalkUrl">钉钉 Webhook URL</label>
+            <input id="dingtalkUrl" type="url" placeholder="https://oapi.dingtalk.com/robot/send?access_token=...">
+          </div>
+          <div class="field channel-field" data-channel="webhook" style="margin-bottom:0;">
+            <label for="genericWebhookUrl">通用 HTTP Webhook URL</label>
+            <input id="genericWebhookUrl" type="url" placeholder="https://example.com/hook">
+          </div>
+        </div>
+      </details>
+
       <div class="actions">
-        <button class="btn btn-primary" id="btnSaveNotify">保存配置</button>
+        <button class="btn btn-gold" id="btnSaveNotify">保存通知配置</button>
         <button class="btn" id="btnTestNotify">发送测试通知</button>
       </div>
     </div>
 
     <div class="card">
-      <h2>设备音量与唤醒阈值</h2>
-      <div class="field">
-        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-          <input id="autoWakeEnabled" type="checkbox" checked>
-          启用近距人形自动唤醒（关闭后仅支持触屏或手动触发）
+      <h2>松果硬件、唤醒方式与声学参数</h2>
+      <div class="row-2" style="margin-bottom:6px;">
+        <label class="switch-row" for="voiceWakeEnabled" style="margin-bottom:0;">
+          <span class="switch-text">
+            <span class="switch-title">「你好松果」纯离线语音唤醒</span>
+            <span class="switch-desc">板端 NPU 零云端消耗监听，喊“你好松果”即时进入实时交互。</span>
+          </span>
+          <span class="switch-control"><input id="voiceWakeEnabled" type="checkbox" checked><span class="switch-track"></span></span>
+        </label>
+        <label class="switch-row" for="autoWakeEnabled" style="margin-bottom:0;">
+          <span class="switch-text">
+            <span class="switch-title">近距人形自动唤醒</span>
+            <span class="switch-desc">路过不触发，仅顾客近距停留达标时自动迎宾唤醒。</span>
+          </span>
+          <span class="switch-control"><input id="autoWakeEnabled" type="checkbox" checked><span class="switch-track"></span></span>
         </label>
       </div>
-      <div class="field">
-        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-          <input id="voiceWakeEnabled" type="checkbox" checked>
-          启用「你好松果」待机语音唤醒（喊“你好松果”进入实时音视频交互，可与人形/触屏并存）
-        </label>
-      </div>
-      <div class="field">
-        <label for="outputVolume">输出音量（0 - 100）</label>
+
+      <div class="field" style="margin-top:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+          <label for="outputVolume" style="margin:0;">扬声器输出音量（0 - 100）</label>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="hint" style="margin:0;">防回声推荐区间：14% - 22%</span>
+            <button type="button" class="mini-btn" id="btnRecommendVol">一键设为 18%</button>
+          </div>
+        </div>
         <div class="range-row">
-          <input id="outputVolume" type="range" min="0" max="100" step="1" value="80">
-          <span class="range-val" id="outputVolumeVal">80%</span>
+          <input id="outputVolume" type="range" min="0" max="100" step="1" value="18">
+          <span class="range-val" id="outputVolumeVal">18%</span>
         </div>
       </div>
-      <div class="field">
-        <label for="minBoxRatio">唤醒灵敏度（近距人形面积占比阈值，越小越灵敏）</label>
-        <div class="range-row">
-          <input id="minBoxRatio" type="range" min="0.05" max="0.40" step="0.01" value="0.12">
-          <span class="range-val" id="minBoxRatioVal">0.12</span>
+
+      <div class="row-2">
+        <div class="field">
+          <label for="minBoxRatio">近距唤醒距离阈值（越小越远就能唤醒）</label>
+          <div class="range-row">
+            <input id="minBoxRatio" type="range" min="0.05" max="0.40" step="0.01" value="0.12">
+            <span class="range-val" id="minBoxRatioVal">0.12</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="holdSeconds">顾客连续停留确认时间（秒）</label>
+          <div class="range-row">
+            <input id="holdSeconds" type="range" min="0.5" max="5.0" step="0.1" value="1.5">
+            <span class="range-val" id="holdSecondsVal">1.5s</span>
+          </div>
         </div>
       </div>
-      <div class="field">
-        <label for="holdSeconds">连续停留确认时间（秒）</label>
-        <div class="range-row">
-          <input id="holdSeconds" type="range" min="0.5" max="5.0" step="0.1" value="1.5">
-          <span class="range-val" id="holdSecondsVal">1.5s</span>
+
+      <div class="row-2">
+        <div class="field">
+          <label for="idleTimeoutSec">无人说话自动退待机超时（秒）</label>
+          <div class="range-row">
+            <input id="idleTimeoutSec" type="range" min="15" max="120" step="5" value="35">
+            <span class="range-val" id="idleTimeoutSecVal">35s</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="maxDurationSec">单次接待最长时间上限（秒）</label>
+          <div class="range-row">
+            <input id="maxDurationSec" type="range" min="60" max="300" step="10" value="180">
+            <span class="range-val" id="maxDurationSecVal">180s</span>
+          </div>
         </div>
       </div>
-      <div class="field">
-        <label for="idleTimeoutSec">静音自动结束超时（秒）</label>
-        <div class="range-row">
-          <input id="idleTimeoutSec" type="range" min="15" max="120" step="5" value="35">
-          <span class="range-val" id="idleTimeoutSecVal">35s</span>
+
+      <details class="adv-box">
+        <summary>开发者高级配置（MAP API Key 与 AgentHand MCP 扩展）</summary>
+        <div class="adv-body">
+          <div class="field">
+            <label for="ocrApiKey">面壁 MAP API Key（用于后台拍照上新、OCR 与模拟语音，留空保留原值）</label>
+            <input id="ocrApiKey" type="password" placeholder="留空则保留现有值或环境变量 MODELBEST_API_KEY">
+          </div>
+          <label class="switch-row" for="agenthandMcpEnabled">
+            <span class="switch-text">
+              <span class="switch-title">启用 AgentHand Streamable HTTP MCP 扩展（预留）</span>
+              <span class="switch-desc">用于高级自定义外呼工具直连扩展。</span>
+            </span>
+            <span class="switch-control"><input id="agenthandMcpEnabled" type="checkbox"><span class="switch-track"></span></span>
+          </label>
+          <div class="field" style="margin-bottom:0;">
+            <label for="agenthandMcpUrl">AgentHand MCP 服务地址（可选）</label>
+            <input id="agenthandMcpUrl" type="url" placeholder="http://127.0.0.1:8090/mcp">
+          </div>
         </div>
-      </div>
-      <div class="field">
-        <label for="maxDurationSec">单次接待硬上限时长（秒）</label>
-        <div class="range-row">
-          <input id="maxDurationSec" type="range" min="60" max="300" step="10" value="180">
-          <span class="range-val" id="maxDurationSecVal">180s</span>
-        </div>
-      </div>
-      <div class="field" style="border-top:1px solid var(--line);padding-top:12px;margin-top:12px;">
-        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-          <input id="agenthandMcpEnabled" type="checkbox">
-          预留：启用 AgentHand Streamable HTTP MCP 扩展
-        </label>
-      </div>
-      <div class="field">
-        <label for="agenthandMcpUrl">AgentHand MCP 服务地址（可选）</label>
-        <input id="agenthandMcpUrl" type="url" placeholder="http://127.0.0.1:8090/mcp">
-      </div>
+      </details>
+
       <div class="actions">
-        <button class="btn btn-primary" id="btnSaveHardware">保存设备参数并同步</button>
+        <button class="btn btn-gold" id="btnSaveHardware">保存硬件与唤醒参数并同步</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. 决策日志 -->
+  <section id="tab-traces" class="panel">
+    <div class="card">
+      <div class="card-head">
+        <h2>模型分工与实时决策追踪</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn" id="btnRefreshTraces">刷新日志</button>
+          <button class="btn" id="btnToggleTracePoll">自动刷新：开启 (3s)</button>
+          <a class="btn btn-primary" href="/api/traces/export.json" download="desk_greeter_model_traces.json">导出 JSON</a>
+          <a class="btn btn-gold" href="/api/traces/export.md" download="desk_greeter_model_traces.md">导出 Markdown</a>
+        </div>
+      </div>
+      <div class="hint" style="margin-top:0;margin-bottom:12px;">
+        <strong>核心智能决策：</strong><code>MiniCPM-o-5.0</code>（云端全双工视听 + 7 项本机工具）、<code>MiniCPM-V-4.7-35B-A3B</code>（拍照建档 / 价目表 OCR）、<code>MiniCPM5-15B-A2.5B</code>（模拟接待）。<br>
+        <strong>端侧与辅助通道：</strong><code>YOLO11n</code> + <code>am_3332_192_int8</code>（松果 VNPU 离线人形与「你好松果」语音唤醒）、<code>VoxCPM2</code>（本地缓存迎宾语音）。
+      </div>
+      <div class="stats-grid">
+        <div class="stat-box">
+          <div class="stat-label">MiniCPM 决策调用</div>
+          <div class="stat-val" id="traceMiniCpmCount">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">防胡报价 / 转人工兜底</div>
+          <div class="stat-val gold" id="traceFallbackCount">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">留资 / 外呼触发</div>
+          <div class="stat-val" id="traceLeadCount">0</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">本地检索平均耗时</div>
+          <div class="stat-val" id="traceAvgLookupMs">0 ms</div>
+        </div>
+      </div>
+      <div class="hint" id="traceStatusHint" style="margin-top:10px;">展示最近 50 条已自动脱敏的模型调用、商品查价、灯光控制与外呼轨迹。</div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>实时调用轨迹（最新在前）</h2>
+        <div class="filter-bar" id="traceFilterBar" style="margin-bottom:0;">
+          <button type="button" class="filter-pill active" data-trace-filter="all">全部</button>
+          <button type="button" class="filter-pill" data-trace-filter="catalog">商品查价</button>
+          <button type="button" class="filter-pill" data-trace-filter="lighting">灯光与场景</button>
+          <button type="button" class="filter-pill" data-trace-filter="lead">留资与外呼</button>
+          <button type="button" class="filter-pill" data-trace-filter="guard">兜底与拦截</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>模型与部署位置</th>
+              <th>工具 / 阶段</th>
+              <th>脱敏入参</th>
+              <th>决策与兜底判定</th>
+              <th>耗时</th>
+            </tr>
+          </thead>
+          <tbody id="tracesBody">
+            <tr><td colspan="6" style="text-align:center;color:var(--muted);">暂无调用轨迹，发起一次举物问价、控灯演示或留资后将实时显示</td></tr>
+          </tbody>
+        </table>
       </div>
     </div>
   </section>
@@ -1359,20 +1892,94 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     });
   }
 
+  function switchTab(target) {
+    if (!target || !$('tab-' + target)) target = 'dashboard';
+    var btns = document.querySelectorAll('.tab-btn');
+    for (var j = 0; j < btns.length; j++) {
+      btns[j].classList.toggle('active', btns[j].getAttribute('data-tab') === target);
+    }
+    var panels = document.querySelectorAll('.panel');
+    for (var k = 0; k < panels.length; k++) panels[k].classList.remove('active');
+    $('tab-' + target).classList.add('active');
+    try {
+      sessionStorage.setItem('dg_active_tab', target);
+    } catch (e) {}
+    if (target === 'traces') {
+      loadTraces();
+    }
+  }
+
   function bindTabs() {
     var btns = document.querySelectorAll('.tab-btn');
     for (var i = 0; i < btns.length; i++) {
       btns[i].addEventListener('click', function() {
-        var target = this.getAttribute('data-tab');
-        for (var j = 0; j < btns.length; j++) btns[j].classList.remove('active');
-        this.classList.add('active');
-        var panels = document.querySelectorAll('.panel');
-        for (var k = 0; k < panels.length; k++) panels[k].classList.remove('active');
-        $('tab-' + target).classList.add('active');
-        if (target === 'traces') {
-          loadTraces();
-        }
+        switchTab(this.getAttribute('data-tab'));
       });
+    }
+    if ($('headerShopModePill')) {
+      $('headerShopModePill').addEventListener('click', function() { switchTab('smarthome'); });
+    }
+    if ($('btnQuickGoSmartHome')) {
+      $('btnQuickGoSmartHome').addEventListener('click', function() { switchTab('smarthome'); });
+    }
+    var saved = '';
+    try { saved = sessionStorage.getItem('dg_active_tab') || ''; } catch (e) {}
+    if (saved && $('tab-' + saved)) switchTab(saved);
+  }
+
+  function withBtnLoading(btn, loadingText, taskFn) {
+    if (!btn) return Promise.resolve().then(taskFn);
+    if (btn.disabled) return Promise.resolve();
+    var origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = loadingText || '处理中...';
+    return Promise.resolve().then(taskFn).finally(function() {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    });
+  }
+
+  var _channelLabels = {
+    agenthand: 'AgentHand AI 电话',
+    pushplus: '个人微信（PushPlus）',
+    serverchan: '个人微信（Server酱）',
+    feishu: '飞书机器人',
+    wecom: '企业微信机器人',
+    dingtalk: '钉钉机器人',
+    webhook: '通用 HTTP Webhook'
+  };
+
+  function syncNotifyChannelFocus() {
+    var sel = $('notifyChannel');
+    var primarySlot = $('primaryChannelSlot');
+    var otherSlot = $('otherChannelsSlot');
+    if (!sel || !primarySlot || !otherSlot) return;
+    var activeCh = sel.value || 'agenthand';
+    if ($('notifyActiveTag')) {
+      $('notifyActiveTag').textContent = '当前主通道：' + (_channelLabels[activeCh] || activeCh);
+    }
+    var fields = document.querySelectorAll('.channel-field');
+    for (var i = 0; i < fields.length; i++) {
+      var el = fields[i];
+      var ch = el.getAttribute('data-channel');
+      var badge = el.querySelector('.channel-badge');
+      if (ch === activeCh) {
+        el.classList.add('channel-active');
+        if (!badge) {
+          var lb = el.querySelector('label');
+          if (lb) {
+            var sp = document.createElement('span');
+            sp.className = 'channel-badge';
+            sp.textContent = '当前主通道';
+            lb.appendChild(sp);
+          }
+        }
+        primarySlot.appendChild(el);
+      } else {
+        el.classList.remove('channel-active');
+        if (badge) badge.parentNode.removeChild(badge);
+        otherSlot.appendChild(el);
+      }
     }
   }
 
@@ -1444,6 +2051,19 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     $('agenthandMcpUrl').value = s.agenthand_mcp_url || '';
 
     $('headerTitle').textContent = (s.shop_name ? s.shop_name + ' - ' : '') + 'DeskGreeter 管理台';
+    var shopSt = $('statusLabel').value || '营业中';
+    var modePill = $('headerShopModePill');
+    if (modePill) {
+      modePill.textContent = shopSt;
+      modePill.className = 'status-pill ' + (shopSt.indexOf('打烊') !== -1 ? 'shop-closed' : 'shop-open');
+    }
+    var vOn = isTruthy(s.voice_wake_enabled, true);
+    var aOn = isTruthy(s.auto_wake_enabled, true);
+    if ($('cmdVoiceText')) $('cmdVoiceText').textContent = vOn ? '你好松果 已开启' : '已关闭';
+    if ($('cmdVoiceDot')) $('cmdVoiceDot').className = 'cmd-dot ' + (vOn ? 'on' : '');
+    if ($('cmdVisionText')) $('cmdVisionText').textContent = aOn ? '已开启' : '已关闭';
+    if ($('cmdVisionDot')) $('cmdVisionDot').className = 'cmd-dot ' + (aOn ? 'on' : '');
+    syncNotifyChannelFocus();
   }
 
   function renderPresets(presets) {
@@ -1487,19 +2107,53 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     return s;
   }
 
-  function renderCatalog(items, filterText) {
+  var catalogPageLimit = 50;
+
+  function populateCatalogCategoryFilter(items) {
+    var sel = $('catalogCategoryFilter');
+    if (!sel) return;
+    var current = sel.value || '';
+    var seen = {};
+    var cats = [];
+    (items || []).forEach(function(it) {
+      var c = String(it.category || '通用').trim() || '通用';
+      if (!seen[c]) { seen[c] = true; cats.push(c); }
+    });
+    cats.sort();
+    var html = '<option value="">全部分类 (' + cats.length + ')</option>';
+    for (var i = 0; i < cats.length; i++) {
+      var selected = cats[i] === current ? ' selected' : '';
+      html += '<option value="' + escapeHtml(cats[i]) + '"' + selected + '>' + escapeHtml(cats[i]) + '</option>';
+    }
+    sel.innerHTML = html;
+  }
+
+  function renderCatalog(items, filterText, resetLimit) {
+    if (resetLimit) catalogPageLimit = 50;
     var q = (filterText || '').trim().toLowerCase();
+    var catFilter = $('catalogCategoryFilter') ? $('catalogCategoryFilter').value : '';
+    var stockFilter = $('catalogStockFilter') ? $('catalogStockFilter').value : '';
     var filtered = (items || []).filter(function(it) {
+      if (catFilter && (String(it.category || '通用').trim() || '通用') !== catFilter) return false;
+      if (stockFilter && normalizeStockLabel(it.stock_status) !== stockFilter) return false;
       if (!q) return true;
       var hay = [it.name, it.aliases, it.category, it.highlights].join(' ').toLowerCase();
       return hay.indexOf(q) !== -1;
     });
+    if ($('catalogCountBadge')) {
+      $('catalogCountBadge').textContent = filtered.length === (items || []).length
+        ? ('共 ' + filtered.length + ' 款商品')
+        : ('筛选命中 ' + filtered.length + ' / ' + (items || []).length + ' 款');
+    }
     var tb = $('catalogTbody');
+    var pagerWrap = $('catalogPagerWrap');
     if (!filtered.length) {
-      tb.innerHTML = '<tr><td colspan="5" style="color:#64748b">无匹配商品</td></tr>';
+      tb.innerHTML = '<tr><td colspan="5" style="color:var(--muted);text-align:center;">无匹配商品，请调整搜索关键词或筛选条件</td></tr>';
+      if (pagerWrap) pagerWrap.style.display = 'none';
       return;
     }
-    tb.innerHTML = filtered.map(function(it) {
+    var slice = filtered.slice(0, catalogPageLimit);
+    tb.innerHTML = slice.map(function(it) {
       var stLabel = normalizeStockLabel(it.stock_status);
       var cls = stLabel === '售罄' ? 'err' : (stLabel === '紧张' ? 'warn' : 'ok');
       var placeholderSvg = '<span class="cat-thumb-empty" aria-hidden="true">' +
@@ -1507,18 +2161,29 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/>' +
         '<path d="M21 15l-5-5L5 21"/></svg></span>';
       var thumb = it.image_url
-        ? '<img class="cat-thumb" src="' + escapeHtml(it.image_url) + '" alt="">'
+        ? '<img class="cat-thumb" src="' + escapeHtml(it.image_url) + '" loading="lazy" alt="">'
         : placeholderSvg;
       return '<tr>' +
         '<td><div style="display:flex;align-items:center;gap:10px;">' + thumb +
         '<div><strong>' + escapeHtml(it.name) + '</strong><div class="hint">' + escapeHtml(it.aliases || '') + '</div></div></div></td>' +
-        '<td>' + escapeHtml(it.category || '通用') + '</td>' +
+        '<td><span class="tag">' + escapeHtml(it.category || '通用') + '</span></td>' +
         '<td><span class="price-gold">' + escapeHtml(it.price || '待确认') + '</span></td>' +
         '<td><span class="tag ' + cls + '">' + escapeHtml(stLabel) + '</span></td>' +
-        '<td><button class="btn" data-edit="' + escapeHtml(it.id) + '">编辑</button> ' +
-        '<button class="btn btn-danger" data-del="' + escapeHtml(it.id) + '" data-name="' + escapeHtml(it.name || '') + '">删除</button></td>' +
+        '<td><div style="display:flex;gap:6px;"><button class="mini-btn" data-edit="' + escapeHtml(it.id) + '">编辑</button>' +
+        '<button class="mini-btn" style="color:var(--err);border-color:#f3c8c4;" data-del="' + escapeHtml(it.id) + '" data-name="' + escapeHtml(it.name || '') + '">删除</button></div></td>' +
         '</tr>';
     }).join('');
+
+    if (pagerWrap) {
+      if (filtered.length > slice.length) {
+        pagerWrap.style.display = 'flex';
+        if ($('btnCatalogLoadMore')) {
+          $('btnCatalogLoadMore').textContent = '加载更多商品（已显示 ' + slice.length + ' / ' + filtered.length + '）';
+        }
+      } else {
+        pagerWrap.style.display = 'none';
+      }
+    }
 
     var edits = tb.querySelectorAll('[data-edit]');
     for (var i = 0; i < edits.length; i++) {
@@ -1533,7 +2198,12 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         $('itemPrice').value = found.price || '';
         $('itemStock').value = normalizeStockLabel(found.stock_status);
         $('itemHighlights').value = found.highlights || '';
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        if ($('itemEditorBadge')) {
+          $('itemEditorBadge').textContent = '正在编辑 #' + found.id;
+          $('itemEditorBadge').className = 'tag warn';
+        }
+        var card = $('itemEditorCard');
+        if (card && card.scrollIntoView) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
       });
     }
     var dels = tb.querySelectorAll('[data-del]');
@@ -1611,15 +2281,32 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         '<td>' + ntag + '</td></tr>';
     }).join('') : '<tr><td colspan="5" style="color:#64748b">暂无留资记录</td></tr>';
 
+    var triggerMap = {
+      voice_wake: '你好松果唤醒',
+      vision_auto: '走近自动唤醒',
+      touch_button: '触屏点击',
+      web_manual: '管理台触发'
+    };
+    var endReasonMap = {
+      idle_timeout: '静音自动结束',
+      farewell: '顾客告别',
+      end_session: '顾客告别',
+      max_duration: '达到时长上限',
+      manual: '手动结束',
+      error: '异常退出'
+    };
     var sess = data.recent_sessions || [];
     $('sessionsTbody').innerHTML = sess.length ? sess.map(function(s) {
       var ssum = privacyOn ? maskSummaryUi(s.summary || '') : (s.summary || '');
-      return '<tr><td>' + escapeHtml((s.started_at || '').slice(5, 19)) + '</td>' +
-        '<td>' + escapeHtml(s.trigger_type || '') + '</td>' +
-        '<td>' + escapeHtml(Math.round(Number(s.duration_sec || 0)) + 's') + '</td>' +
-        '<td>' + escapeHtml(s.end_reason || '') + '</td>' +
+      var trig = triggerMap[s.trigger_type] || s.trigger_type || '-';
+      var endR = endReasonMap[s.end_reason] || s.end_reason || '-';
+      var trigCls = s.trigger_type === 'voice_wake' ? 'info' : 'ok';
+      return '<tr><td style="white-space:nowrap;">' + escapeHtml((s.started_at || '').slice(5, 19)) + '</td>' +
+        '<td><span class="tag ' + trigCls + '">' + escapeHtml(trig) + '</span></td>' +
+        '<td style="white-space:nowrap;">' + escapeHtml(Math.round(Number(s.duration_sec || 0)) + 's') + '</td>' +
+        '<td><span class="tag">' + escapeHtml(endR) + '</span></td>' +
         '<td>' + escapeHtml(ssum) + '</td></tr>';
-    }).join('') : '<tr><td colspan="5" style="color:#64748b">暂无接待记录</td></tr>';
+    }).join('') : '<tr><td colspan="5" style="color:var(--muted);text-align:center;">暂无接待记录</td></tr>';
 
     var qrBox = $('qrPreviewBox');
     if (data.has_qrcode) {
@@ -1651,9 +2338,25 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     }
   }
 
+  var lastTracesData = null;
+  var currentTraceFilter = 'all';
+
+  function matchTraceFilter(tr, kind) {
+    if (!kind || kind === 'all') return true;
+    var tool = String(tr.tool_name || tr.stage || '').toLowerCase();
+    var flag = String(tr.guardrail_flag || '').toLowerCase();
+    if (kind === 'catalog') return tool.indexOf('lookup') !== -1 || tool.indexOf('ocr') !== -1 || tool.indexOf('quick_add') !== -1;
+    if (kind === 'lighting') return tool.indexOf('demo_lighting') !== -1 || tool.indexOf('shop_scene') !== -1 || tool.indexOf('shop_mode') !== -1;
+    if (kind === 'lead') return tool.indexOf('lead') !== -1 || tool.indexOf('notify') !== -1 || flag.indexOf('owner_') !== -1;
+    if (kind === 'guard') return flag.indexOf('fallback') !== -1 || flag.indexOf('blocked') !== -1 || flag.indexOf('ambiguous') !== -1 || flag === 'vague_clarify' || flag === 'error';
+    return true;
+  }
+
   function renderTraces(data) {
+    lastTracesData = data;
     var summary = (data && data.summary) || {};
-    var traces = (data && data.traces) || [];
+    var allTraces = (data && data.traces) || [];
+    var traces = allTraces.filter(function(tr) { return matchTraceFilter(tr, currentTraceFilter); });
     if ($('traceMiniCpmCount')) $('traceMiniCpmCount').textContent = summary.minicpm_decisions || 0;
     if ($('traceFallbackCount')) $('traceFallbackCount').textContent = summary.fallback_guards || 0;
     if ($('traceLeadCount')) $('traceLeadCount').textContent = summary.lead_notify_calls || 0;
@@ -1661,7 +2364,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     var tb = $('tracesBody');
     if (!tb) return;
     if (!traces.length) {
-      tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">暂无调用轨迹，发起一次举物问价、留资或拍照上新后将实时显示</td></tr>';
+      tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">当前筛选下暂无调用轨迹</td></tr>';
       return;
     }
     var flagLabels = {
@@ -1716,7 +2419,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       state = data;
       fillSettingsForm(data.settings || {});
       renderPresets(data.presets || []);
-      renderCatalog(data.catalog || [], $('catalogSearch').value);
+      populateCatalogCategoryFilter(data.catalog || []);
+      renderCatalog(data.catalog || [], $('catalogSearch').value, false);
       renderDashboard(data);
     }).catch(function(e) {
       showToast('加载状态失败: ' + e.message, 'err');
@@ -1800,6 +2504,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     $('itemPrice').value = '';
     $('itemStock').value = '在售';
     $('itemHighlights').value = '';
+    if ($('itemEditorBadge')) {
+      $('itemEditorBadge').textContent = '新建模式';
+      $('itemEditorBadge').className = 'tag';
+    }
   }
 
   function fileToDataUrl(file) {
@@ -1862,13 +2570,49 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         loadTraces();
       }
     }, 3000);
-    $('btnSaveShop').addEventListener('click', saveSettings);
-    $('btnSaveNotify').addEventListener('click', saveSettings);
-    $('btnSaveHardware').addEventListener('click', saveSettings);
+    $('btnSaveShop').addEventListener('click', function() { withBtnLoading(this, '保存中...', saveSettings); });
+    $('btnSaveNotify').addEventListener('click', function() { withBtnLoading(this, '保存中...', saveSettings); });
+    $('btnSaveHardware').addEventListener('click', function() { withBtnLoading(this, '同步中...', saveSettings); });
     $('btnResetItem').addEventListener('click', resetItemForm);
+    if ($('notifyChannel')) {
+      $('notifyChannel').addEventListener('change', syncNotifyChannelFocus);
+    }
+    if ($('btnRecommendVol')) {
+      $('btnRecommendVol').addEventListener('click', function() {
+        $('outputVolume').value = 18;
+        $('outputVolumeVal').textContent = '18%';
+        showToast('已设为推荐防回声音量 18%，请点击底部保存生效');
+      });
+    }
+    if ($('traceFilterBar')) {
+      $('traceFilterBar').addEventListener('click', function(ev) {
+        var btn = ev.target.closest('[data-trace-filter]');
+        if (!btn) return;
+        currentTraceFilter = btn.getAttribute('data-trace-filter') || 'all';
+        var all = $('traceFilterBar').querySelectorAll('[data-trace-filter]');
+        for (var i = 0; i < all.length; i++) all[i].classList.toggle('active', all[i] === btn);
+        if (lastTracesData) renderTraces(lastTracesData);
+      });
+    }
     $('catalogSearch').addEventListener('input', function() {
-      renderCatalog(state.catalog || [], this.value);
+      renderCatalog(state.catalog || [], this.value, true);
     });
+    if ($('catalogCategoryFilter')) {
+      $('catalogCategoryFilter').addEventListener('change', function() {
+        renderCatalog(state.catalog || [], $('catalogSearch').value, true);
+      });
+    }
+    if ($('catalogStockFilter')) {
+      $('catalogStockFilter').addEventListener('change', function() {
+        renderCatalog(state.catalog || [], $('catalogSearch').value, true);
+      });
+    }
+    if ($('btnCatalogLoadMore')) {
+      $('btnCatalogLoadMore').addEventListener('click', function() {
+        catalogPageLimit += 50;
+        renderCatalog(state.catalog || [], $('catalogSearch').value, false);
+      });
+    }
 
     $('btnSaveItem').addEventListener('click', function() {
       var name = $('itemName').value.trim();
@@ -2428,6 +3172,45 @@ ADMIN_HTML = r"""<!DOCTYPE html>
     var aqaraDemoLightsSelected = [];
     var aqaraLightsCache = [];
 
+    function markAqaraDirty(dirty) {
+      var tip = $('aqaraDirtyTip');
+      if (!tip) return;
+      if (dirty) {
+        tip.textContent = '检测到未保存更改，请点击右侧「保存智能家居配置」立即生效。';
+        tip.className = 'save-tip dirty';
+      } else {
+        tip.textContent = '修改完白名单或开关后，请点击右侧按钮保存生效。';
+        tip.className = 'save-tip';
+      }
+    }
+
+    function updateAqaraDemoBadges() {
+      var sc = collectSelectedDemoScenes();
+      var lt = collectSelectedDemoLights();
+      var enabled = !!($('aqaraDemoLightingEnabled') && $('aqaraDemoLightingEnabled').checked);
+      if ($('aqaraDemoCountBadge')) {
+        $('aqaraDemoCountBadge').textContent = '已授权 ' + sc.length + ' 场景 · ' + lt.length + ' 灯';
+      }
+      if ($('cmdAqaraText')) {
+        $('cmdAqaraText').textContent = enabled
+          ? ('已开启 (' + sc.length + ' 场景 / ' + lt.length + ' 灯)')
+          : '未开启语音控灯';
+      }
+      if ($('cmdAqaraDot')) {
+        $('cmdAqaraDot').className = 'cmd-dot ' + (enabled && (sc.length || lt.length) ? 'on' : (enabled ? 'warn' : ''));
+      }
+    }
+
+    function triggerQuickDemoTest(btn, payload, okLabel) {
+      withBtnLoading(btn, '执行中...', function() {
+        return apiJson('/api/aqara/demo_test', { method: 'POST', body: JSON.stringify(payload) })
+          .then(function(res) {
+            showToast(res.say || (res.ok ? okLabel : '执行失败'), res.ok ? 'ok' : 'err');
+          })
+          .catch(function(e) { showToast(e.message, 'err'); });
+      });
+    }
+
     function renderDemoScenesChecklist(allScenes, selectedList) {
       var box = $('aqaraDemoScenesBox');
       if (!box) return;
@@ -2435,18 +3218,30 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       (selectedList || []).forEach(function(it) { if (it && it.id) selMap[it.id] = true; });
       var list = (allScenes && allScenes.length) ? allScenes : (selectedList || []);
       if (!list.length) {
-        box.innerHTML = '请先点击「拉取场景列表」，勾选需要语音演示的场景。';
+        box.innerHTML = '请先点击右上角「拉取场景列表」，勾选需要语音演示的场景。';
         return;
       }
       var html = '';
       for (var i = 0; i < list.length; i++) {
         var s = list[i];
         var checked = selMap[s.id] ? ' checked' : '';
-        html += '<label style="display:flex;align-items:center;gap:6px;margin:4px 0;cursor:pointer;color:var(--text);">'
+        html += '<div class="demo-item-row"><label>'
           + '<input type="checkbox" class="demo-scene-cb" value="' + escapeHtml(s.id) + '" data-name="' + escapeHtml(s.name || s.id) + '"' + checked + '>'
-          + '<span>' + escapeHtml(s.name || s.id) + '</span></label>';
+          + '<span>' + escapeHtml(s.name || s.id) + '</span></label>'
+          + '<button type="button" class="mini-btn btn-demo-scene-try" data-scene-name="' + escapeHtml(s.name || s.id) + '">试一下</button></div>';
       }
       box.innerHTML = html;
+      var cbs = box.querySelectorAll('.demo-scene-cb');
+      for (var c = 0; c < cbs.length; c++) {
+        cbs[c].addEventListener('change', function() { markAqaraDirty(true); updateAqaraDemoBadges(); });
+      }
+      var tries = box.querySelectorAll('.btn-demo-scene-try');
+      for (var t = 0; t < tries.length; t++) {
+        tries[t].addEventListener('click', function() {
+          var sname = this.getAttribute('data-scene-name') || '';
+          triggerQuickDemoTest(this, { action: 'scene', target: sname }, '已触发场景：' + sname);
+        });
+      }
     }
 
     function renderDemoLightsChecklist(allLights, selectedList) {
@@ -2456,7 +3251,7 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       (selectedList || []).forEach(function(it) { if (it && it.id) selMap[it.id] = true; });
       var list = (allLights && allLights.length) ? allLights : (selectedList || []);
       if (!list.length) {
-        box.innerHTML = '请先点击「拉取照明设备」，勾选需要授权语音控制的灯具。';
+        box.innerHTML = '请先点击右上角「拉取照明设备」，勾选需要授权语音控制的灯具。';
         return;
       }
       var groups = {};
@@ -2474,21 +3269,37 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       for (var r = 0; r < roomOrder.length; r++) {
         var rName = roomOrder[r];
         var items = groups[rName];
-        html += '<div style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px dashed var(--line);">'
-          + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">'
-          + '<strong style="color:var(--text);">' + escapeHtml(rName) + ' (' + items.length + ')</strong>'
-          + '<button type="button" class="btn btn-room-select-all" data-room="' + escapeHtml(rName) + '" style="padding:2px 8px;font-size:12px;">全选本房间</button>'
+        html += '<div class="demo-room-card">'
+          + '<div class="demo-room-head">'
+          + '<strong style="color:var(--obsidian);font-size:13px;">' + escapeHtml(rName) + '（' + items.length + ' 盏）</strong>'
+          + '<button type="button" class="mini-btn btn-room-select-all" data-room="' + escapeHtml(rName) + '">全选本房间</button>'
           + '</div>';
         for (var j = 0; j < items.length; j++) {
           var dev = items[j];
           var checked = selMap[dev.id] ? ' checked' : '';
-          html += '<label style="display:flex;align-items:center;gap:6px;margin:3px 0 3px 6px;cursor:pointer;color:var(--text);">'
+          html += '<div class="demo-item-row"><label>'
             + '<input type="checkbox" class="demo-light-cb" value="' + escapeHtml(dev.id) + '" data-name="' + escapeHtml(dev.name || dev.id) + '" data-room="' + escapeHtml(dev.room || '') + '" data-type="' + escapeHtml(dev.device_type || 'Light') + '"' + checked + '>'
-            + '<span>' + escapeHtml(dev.name || dev.id) + '</span></label>';
+            + '<span>' + escapeHtml(dev.name || dev.id) + '</span></label>'
+            + '<div style="display:flex;gap:4px;">'
+            + '<button type="button" class="mini-btn btn-demo-light-try" data-act="light_on" data-light-name="' + escapeHtml(dev.name || dev.id) + '">开</button>'
+            + '<button type="button" class="mini-btn btn-demo-light-try" data-act="light_off" data-light-name="' + escapeHtml(dev.name || dev.id) + '">关</button>'
+            + '</div></div>';
         }
         html += '</div>';
       }
       box.innerHTML = html;
+      var lCbs = box.querySelectorAll('.demo-light-cb');
+      for (var lc = 0; lc < lCbs.length; lc++) {
+        lCbs[lc].addEventListener('change', function() { markAqaraDirty(true); updateAqaraDemoBadges(); });
+      }
+      var lTries = box.querySelectorAll('.btn-demo-light-try');
+      for (var ltIdx = 0; ltIdx < lTries.length; ltIdx++) {
+        lTries[ltIdx].addEventListener('click', function() {
+          var act = this.getAttribute('data-act');
+          var lname = this.getAttribute('data-light-name') || '';
+          triggerQuickDemoTest(this, { action: act, target: lname }, (act === 'light_on' ? '已打开 ' : '已关闭 ') + lname);
+        });
+      }
       var btns = box.querySelectorAll('.btn-room-select-all');
       for (var b = 0; b < btns.length; b++) {
         btns[b].addEventListener('click', function() {
@@ -2506,6 +3317,8 @@ ADMIN_HTML = r"""<!DOCTYPE html>
           for (var k2 = 0; k2 < roomCbs.length; k2++) {
             roomCbs[k2].checked = !allChecked;
           }
+          markAqaraDirty(true);
+          updateAqaraDemoBadges();
         });
       }
     }
@@ -2603,75 +3416,111 @@ ADMIN_HTML = r"""<!DOCTYPE html>
         aqaraDemoLightsSelected = Array.isArray(st.demo_lights) ? st.demo_lights : [];
         renderDemoScenesChecklist(aqaraScenesCache, aqaraDemoScenesSelected);
         renderDemoLightsChecklist(aqaraLightsCache, aqaraDemoLightsSelected);
+        updateAqaraDemoBadges();
+        markAqaraDirty(false);
+        if ($('aqaraBadgeUrl')) {
+          $('aqaraBadgeUrl').textContent = st.has_mcp_url ? '服务地址已配置' : '未配置地址';
+          $('aqaraBadgeUrl').className = 'tag ' + (st.has_mcp_url ? 'ok' : 'warn');
+        }
+        if ($('aqaraBadgeToken')) {
+          $('aqaraBadgeToken').textContent = st.has_token ? 'Token 已加密保存' : '未配置 Token';
+          $('aqaraBadgeToken').className = 'tag ' + (st.has_token ? 'ok' : 'warn');
+        }
         var parts = [];
-        parts.push(st.enabled ? '已启用' : '未启用');
-        parts.push(st.allow_voice_control ? '已授权语音直控' : '语音直控已锁定');
-        parts.push(st.has_voice_passphrase ? '已设专属口令' : '未设专属口令');
+        parts.push(st.enabled ? '开闭店联动已启用' : '开闭店联动未启用');
+        parts.push(st.allow_voice_control ? '允许语音直控开闭店' : '语音开闭店已锁定');
+        parts.push(st.has_voice_passphrase ? '已设专属口令' : '无口令限制');
         parts.push(st.demo_lighting_enabled
-          ? ('灯光演示已开(' + aqaraDemoScenesSelected.length + '场景/' + aqaraDemoLightsSelected.length + '灯)')
-          : '灯光演示未开');
-        parts.push(st.has_mcp_url ? ('端点 ' + (st.mcp_url_masked || '已配置')) : '未填地址');
-        parts.push(st.has_token ? 'Token 已保存' : '未配置 Token');
-        $('aqaraStatusHint').textContent = '状态：' + parts.join(' · ');
+          ? ('语音控灯演示已开（' + aqaraDemoScenesSelected.length + ' 场景 / ' + aqaraDemoLightsSelected.length + ' 灯）')
+          : '语音控灯演示未开');
+        if (st.has_mcp_url) parts.push('端点 ' + (st.mcp_url_masked || '已配置'));
+        $('aqaraStatusHint').textContent = '当前状态：' + parts.join(' · ');
         if (st.has_mcp_url && st.has_token) {
           fetchAqaraHomesList(true);
         }
       }).catch(function() {});
     }
 
+    if ($('btnFillOfficialAqaraUrl')) {
+      $('btnFillOfficialAqaraUrl').addEventListener('click', function() {
+        $('aqaraMcpUrl').value = 'https://agent.aqara.com/open/mcp';
+        markAqaraDirty(true);
+        showToast('已填入 Aqara 官方 MCP 地址，请保存生效');
+      });
+    }
+    ['aqaraEnabled', 'aqaraAllowVoice', 'aqaraDemoLightingEnabled', 'aqaraClearPassphrase', 'aqaraOpenSceneSelect', 'aqaraCloseSceneSelect'].forEach(function(id) {
+      if ($(id)) {
+        $(id).addEventListener('change', function() {
+          markAqaraDirty(true);
+          updateAqaraDemoBadges();
+        });
+      }
+    });
     if ($('btnSaveAqara')) {
       $('btnSaveAqara').addEventListener('click', function() {
-        var openId = $('aqaraOpenScene').value.trim();
-        var closeId = $('aqaraCloseScene').value.trim();
-        var payload = {
-          enabled: !!($('aqaraEnabled') && $('aqaraEnabled').checked),
-          allow_voice_control: !!($('aqaraAllowVoice') && $('aqaraAllowVoice').checked),
-          voice_passphrase: $('aqaraVoicePassphrase') ? $('aqaraVoicePassphrase').value.trim() : '',
-          clear_passphrase: !!($('aqaraClearPassphrase') && $('aqaraClearPassphrase').checked),
-          mcp_url: $('aqaraMcpUrl').value.trim(),
-          token: $('aqaraMcpToken').value.trim(),
-          open_scene_id: openId,
-          open_scene_name: sceneNameById(openId),
-          close_scene_id: closeId,
-          close_scene_name: sceneNameById(closeId),
-          demo_lighting_enabled: !!($('aqaraDemoLightingEnabled') && $('aqaraDemoLightingEnabled').checked),
-          demo_scenes: collectSelectedDemoScenes(),
-          demo_lights: collectSelectedDemoLights()
-        };
-        if (!payload.mcp_url) delete payload.mcp_url;
-        if (!payload.open_scene_name) delete payload.open_scene_name;
-        if (!payload.close_scene_name) delete payload.close_scene_name;
-        apiJson('/api/aqara/config', { method: 'POST', body: JSON.stringify(payload) })
-          .then(function() {
-            $('aqaraMcpToken').value = '';
-            if ($('aqaraVoicePassphrase')) $('aqaraVoicePassphrase').value = '';
-            if ($('aqaraClearPassphrase')) $('aqaraClearPassphrase').checked = false;
-            showToast('Aqara 场景配置已保存', 'ok');
-            loadAqaraStatus();
-          })
-          .catch(function(e) { showToast(e.message, 'err'); });
+        var btn = this;
+        withBtnLoading(btn, '保存中...', function() {
+          var openId = $('aqaraOpenScene').value.trim();
+          var closeId = $('aqaraCloseScene').value.trim();
+          var payload = {
+            enabled: !!($('aqaraEnabled') && $('aqaraEnabled').checked),
+            allow_voice_control: !!($('aqaraAllowVoice') && $('aqaraAllowVoice').checked),
+            voice_passphrase: $('aqaraVoicePassphrase') ? $('aqaraVoicePassphrase').value.trim() : '',
+            clear_passphrase: !!($('aqaraClearPassphrase') && $('aqaraClearPassphrase').checked),
+            mcp_url: $('aqaraMcpUrl').value.trim(),
+            token: $('aqaraMcpToken').value.trim(),
+            open_scene_id: openId,
+            open_scene_name: sceneNameById(openId),
+            close_scene_id: closeId,
+            close_scene_name: sceneNameById(closeId),
+            demo_lighting_enabled: !!($('aqaraDemoLightingEnabled') && $('aqaraDemoLightingEnabled').checked),
+            demo_scenes: collectSelectedDemoScenes(),
+            demo_lights: collectSelectedDemoLights()
+          };
+          if (!payload.mcp_url) delete payload.mcp_url;
+          if (!payload.open_scene_name) delete payload.open_scene_name;
+          if (!payload.close_scene_name) delete payload.close_scene_name;
+          return apiJson('/api/aqara/config', { method: 'POST', body: JSON.stringify(payload) })
+            .then(function() {
+              $('aqaraMcpToken').value = '';
+              if ($('aqaraVoicePassphrase')) $('aqaraVoicePassphrase').value = '';
+              if ($('aqaraClearPassphrase')) $('aqaraClearPassphrase').checked = false;
+              markAqaraDirty(false);
+              showToast('智能家居配置已保存并生效', 'ok');
+              return loadAqaraStatus();
+            })
+            .catch(function(e) { showToast(e.message, 'err'); });
+        });
       });
     }
     if ($('btnFetchAqaraHomes')) {
-      $('btnFetchAqaraHomes').addEventListener('click', function() { fetchAqaraHomesList(false); });
+      $('btnFetchAqaraHomes').addEventListener('click', function() {
+        withBtnLoading(this, '拉取中...', function() { return fetchAqaraHomesList(false); });
+      });
     }
     if ($('btnSwitchAqaraHome')) {
       $('btnSwitchAqaraHome').addEventListener('click', function() {
         var home = $('aqaraHomeSelect') ? $('aqaraHomeSelect').value.trim() : '';
         if (!home) { showToast('请先从下拉框选择门店家庭', 'err'); return; }
-        apiJson('/api/aqara/switch_home', { method: 'POST', body: JSON.stringify({ home: home }) })
-          .then(function() {
-            showToast('已切换门店家庭，正在自动拉取场景列表...', 'ok');
-            return fetchAqaraScenesList();
-          })
-          .catch(function(e) { showToast(e.message, 'err'); });
+        withBtnLoading(this, '切换并拉取中...', function() {
+          return apiJson('/api/aqara/switch_home', { method: 'POST', body: JSON.stringify({ home: home }) })
+            .then(function() {
+              showToast('已切换门店家庭，正在并行拉取场景与照明设备...', 'ok');
+              return Promise.all([fetchAqaraScenesList(), fetchAqaraLightsList()]);
+            })
+            .catch(function(e) { showToast(e.message, 'err'); });
+        });
       });
     }
     if ($('btnFetchAqaraScenes')) {
-      $('btnFetchAqaraScenes').addEventListener('click', fetchAqaraScenesList);
+      $('btnFetchAqaraScenes').addEventListener('click', function() {
+        withBtnLoading(this, '拉取中...', fetchAqaraScenesList);
+      });
     }
     if ($('btnFetchAqaraLights')) {
-      $('btnFetchAqaraLights').addEventListener('click', fetchAqaraLightsList);
+      $('btnFetchAqaraLights').addEventListener('click', function() {
+        withBtnLoading(this, '拉取中...', fetchAqaraLightsList);
+      });
     }
     function previewShop(action) {
       var open = $('btnTestAqaraOpen'), close = $('btnTestAqaraClose');
@@ -2716,6 +3565,10 @@ ADMIN_HTML = r"""<!DOCTYPE html>
       apiJson('/api/daily_review?period=' + encodeURIComponent(currentReviewPeriod)).then(function(res) {
         if (version !== reviewVersion) return;
         var rev = res.review || {};
+        if ($('rkSessions')) $('rkSessions').textContent = rev.sessions_count != null ? rev.sessions_count : (rev.sessions_today != null ? rev.sessions_today : 0);
+        if ($('rkLeads')) $('rkLeads').textContent = rev.leads_count != null ? rev.leads_count : (rev.leads_today != null ? rev.leads_today : 0);
+        if ($('rkConv')) $('rkConv').textContent = rev.conversion_rate != null ? (rev.conversion_rate + '%') : '暂无';
+        if ($('rkPending')) $('rkPending').textContent = rev.pending_leads_count != null ? rev.pending_leads_count : 0;
         lastReviewText = rev.report_text || '';
         $('btnCopyReview').disabled = !lastReviewText;
         $('dailyReviewBox').textContent = lastReviewText || '当前周期暂无接待或留资数据。';
