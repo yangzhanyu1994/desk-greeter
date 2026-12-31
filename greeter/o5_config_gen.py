@@ -13,8 +13,11 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
+import struct
 import tempfile
 import threading
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +25,10 @@ from greeter.owner_reply import TOOL_TIMEOUT
 
 DEFAULT_TARGET_PATH = "/root/o5_config.json"
 DEFAULT_EXAMPLE_PATH = "/maixapp/modelbest/current/apps/map_omni_cam2/config.example.json"
+DEFAULT_VOICE_ASSETS_DIR = "/maixapp/modelbest/current/apps/map_omni_cam2/assets"
+DEFAULT_COMPACT_VOICE_DIR = "/maixapp/apps/desk_greeter/data"
+DEFAULT_COMPACT_VOICE_MAX_BYTES = 96 * 1024
+DEFAULT_COMPACT_VOICE_SECONDS = 2.2
 DEFAULT_TOOLS_BASE_URL = "http://127.0.0.1:8088/api/tools"
 DEFAULT_VOICE = "builtin:zh-female-bright"
 DEFAULT_OUTPUT_VOLUME = 80
@@ -106,6 +113,84 @@ def _clamp_volume(raw_volume: Any, default: int = DEFAULT_OUTPUT_VOLUME) -> int:
     except (TypeError, ValueError):
         return default
     return max(0, min(100, val))
+
+
+def resolve_compact_voice(
+    voice: str,
+    *,
+    assets_dir: str | Path = DEFAULT_VOICE_ASSETS_DIR,
+    cache_dir: str | Path = DEFAULT_COMPACT_VOICE_DIR,
+    max_bytes: int = DEFAULT_COMPACT_VOICE_MAX_BYTES,
+    target_seconds: float = DEFAULT_COMPACT_VOICE_SECONDS,
+) -> str:
+    """将过大的内置 WAV 参考音色（如 286KB）自动裁剪为 ~70KB 16kHz mono，避免弱网/WAF 限速触发 session.init 10s 超时。"""
+    raw_voice = str(voice or "").strip()
+    if not raw_voice.startswith("builtin:"):
+        return raw_voice
+    stem = raw_voice[len("builtin:") :].strip()
+    if not stem:
+        return raw_voice
+    filename = stem if stem.lower().endswith(".wav") else f"{stem}.wav"
+    src = Path(assets_dir) / filename
+    if not src.is_file():
+        return raw_voice
+    try:
+        if src.stat().st_size <= max_bytes:
+            return raw_voice
+    except OSError:
+        return raw_voice
+
+    safe_key = re.sub(r"[^a-zA-Z0-9_.-]+", "_", Path(filename).stem) or "voice"
+    out_dir = Path(cache_dir)
+    dst = out_dir / f"voice_compact_{safe_key}.wav"
+    try:
+        if dst.is_file() and 16000 <= dst.stat().st_size <= max_bytes:
+            return str(dst)
+        with wave.open(str(src), "rb") as wf:
+            sr = wf.getframerate()
+            ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            n_frames = wf.getnframes()
+            if sw != 2 or sr <= 0 or n_frames <= 0:
+                return raw_voice
+            pcm = wf.readframes(n_frames)
+        samples = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+        if ch > 1:
+            samples = samples[0::ch]
+        start = 0
+        for idx, val in enumerate(samples):
+            if abs(val) > 400:
+                start = max(0, idx - int(sr * 0.05))
+                break
+        seg = samples[start : start + int(sr * max(1.2, min(3.0, float(target_seconds))))]
+        if not seg:
+            return raw_voice
+        target_sr = 16000
+        if sr == target_sr:
+            out_samples = seg
+        else:
+            target_n = max(1, int(len(seg) * target_sr / sr))
+            ratio = sr / float(target_sr)
+            out_list: list[int] = []
+            max_i = len(seg) - 1
+            for i in range(target_n):
+                pos = i * ratio
+                i0 = int(pos)
+                frac = pos - i0
+                v = int(seg[i0] * (1.0 - frac) + seg[min(i0 + 1, max_i)] * frac)
+                out_list.append(max(-32768, min(32767, v)))
+            out_samples = tuple(out_list)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = out_dir / f".voice_compact_{safe_key}.{os.getpid()}.tmp.wav"
+        with wave.open(str(tmp_path), "wb") as wf_out:
+            wf_out.setnchannels(1)
+            wf_out.setsampwidth(2)
+            wf_out.setframerate(target_sr)
+            wf_out.writeframes(struct.pack(f"<{len(out_samples)}h", *out_samples))
+        os.replace(tmp_path, dst)
+        return str(dst)
+    except Exception:
+        return raw_voice
 
 
 def _format_faq_lines(raw_faq: Any) -> str:
@@ -442,7 +527,8 @@ def build_o5_config(
         fallback_key = str(cfg_settings.get("ocr_api_key") or "").strip()
         if fallback_key:
             fg["apiKey"] = fallback_key
-    fg["voice"] = str(cfg_settings.get("voice") or fg.get("voice") or DEFAULT_VOICE).strip()
+    raw_voice = str(cfg_settings.get("voice") or fg.get("voice") or DEFAULT_VOICE).strip()
+    fg["voice"] = resolve_compact_voice(raw_voice)
     fg["taskPrompt"] = render_task_prompt(cfg_settings)
     merged["foreground"] = fg
 

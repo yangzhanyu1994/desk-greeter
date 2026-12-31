@@ -278,6 +278,37 @@ class TestAqaraMcp(unittest.TestCase):
         self.assertIn("松果，下班了", cfg["foreground"]["taskPrompt"])
         self.assertIn("打印机", cfg["foreground"]["taskPrompt"])
 
+    def test_resolve_compact_voice_shrinks_large_builtin_wav(self) -> None:
+        import struct
+        import wave
+
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp) / "assets"
+            cache = Path(tmp) / "cache"
+            assets.mkdir()
+            src = assets / "zh-female-bright.wav"
+            # 模拟 24kHz 6秒大参考音色 (~288KB)
+            n = 24000 * 6
+            pcm = struct.pack(f"<{n}h", *[1200 if (i % 40) < 20 else -1200 for i in range(n)])
+            with wave.open(str(src), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(24000)
+                wf.writeframes(pcm)
+            self.assertGreater(src.stat().st_size, 250000)
+            resolved = o5_config_gen.resolve_compact_voice(
+                "builtin:zh-female-bright",
+                assets_dir=assets,
+                cache_dir=cache,
+            )
+            self.assertTrue(resolved.endswith("voice_compact_zh-female-bright.wav"))
+            self.assertLessEqual(Path(resolved).stat().st_size, 80000)
+            # 缺失资源目录时优雅回退原值
+            self.assertEqual(
+                o5_config_gen.resolve_compact_voice("builtin:zh-female-bright", assets_dir=Path(tmp) / "missing"),
+                "builtin:zh-female-bright",
+            )
+
         pass_cfg = o5_config_gen.build_passphrase_o5_config("close_shop", settings={"shop_name": "Aqara 测试店"})
         pass_tools = {t["name"] for t in pass_cfg["tools"]["custom"]["http"]}
         self.assertEqual(pass_tools, {"run_shop_scene", "end_session"})
