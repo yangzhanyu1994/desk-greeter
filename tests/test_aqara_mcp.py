@@ -752,6 +752,38 @@ class TestAqaraMcp(unittest.TestCase):
                 finally:
                     srv.shutdown()
 
+    def test_post_shop_scene_auto_returns_to_standby_unless_busy(self) -> None:
+        import time
+        from greeter import notifier, presets, web_server
+
+        ended: list[str] = []
+        with storage.GreeterStorage(":memory:") as st:
+            ctx = web_server.WebAppContext(
+                storage=st,
+                notifier=notifier.Notifier(),
+                presets_module=presets,
+                on_end_session=lambda s: ended.append(s),
+                is_active_fn=lambda: True,
+                get_session_id_fn=lambda: 42,
+            )
+            # 无新业务活动时：播报缓冲结束后自动回归待机
+            ctx.schedule_post_shop_scene_end("open_shop", delay_seconds=0.06)
+            time.sleep(0.15)
+            self.assertEqual(len(ended), 1)
+            self.assertIn("open_shop", ended[0])
+
+            # 若期间顾客继续查价/控灯，自动取消回归待机，不打断交互
+            ended.clear()
+            ctx.schedule_post_shop_scene_end("open_shop", delay_seconds=0.08)
+            ctx.record_trace(
+                stage="o5_tool_call",
+                model_name="MiniCPM-o-5.0",
+                deployment="test",
+                tool_name="lookup_catalog",
+            )
+            time.sleep(0.15)
+            self.assertEqual(ended, [])
+
 
 if __name__ == "__main__":
     unittest.main()

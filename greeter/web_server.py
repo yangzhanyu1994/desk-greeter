@@ -4196,6 +4196,7 @@ class WebAppContext:
         self._last_owner_reply_sid: Optional[int] = None
         self._pending_shop_action: Optional[str] = None
         self._lookup_seq: int = 0
+        self._tool_activity_seq: int = 0
 
     def set_pending_shop_action(self, action: Optional[str]) -> None:
         """记录由待机屏「开始营业 / 闭店打烊」按钮触发的待核验门店动作。"""
@@ -4205,6 +4206,38 @@ class WebAppContext:
     def get_pending_shop_action(self) -> Optional[str]:
         with self._lock:
             return self._pending_shop_action
+
+    def schedule_post_shop_scene_end(
+        self,
+        action: str,
+        *,
+        delay_seconds: Optional[float] = None,
+    ) -> None:
+        """语音执行开/闭店成功后，等待口播播完自动退回待机守门；期间若有新业务调用则放弃退出。"""
+        if self.on_end_session is None:
+            return
+        delay = float(delay_seconds) if delay_seconds is not None else (5.0 if action == "open_shop" else 11.0)
+        with self._lock:
+            expected_seq = self._tool_activity_seq
+        expected_sid = self.get_session_id_fn()
+
+        def _fire() -> None:
+            try:
+                if not self.is_active_fn():
+                    return
+                if self.get_session_id_fn() != expected_sid:
+                    return
+                with self._lock:
+                    if self._tool_activity_seq != expected_seq:
+                        return
+                if self.on_end_session is not None:
+                    self.on_end_session(f"语音{action}执行完成，自动回归待机")
+            except Exception:
+                pass
+
+        timer = threading.Timer(max(0.05, delay), _fire)
+        timer.daemon = True
+        timer.start()
 
     def attach_image_url(self, item: Dict[str, Any]) -> Dict[str, Any]:
         """为存在 image_path 的商品字典补充 image_url。"""
@@ -4623,6 +4656,9 @@ class WebAppContext:
         detail: Optional[Dict[str, Any]] = None,
     ) -> None:
         """安全写入脱敏模型决策追踪，异常不影响主业务流程。"""
+        if stage == "o5_tool_call":
+            with self._lock:
+                self._tool_activity_seq += 1
         if not hasattr(self.storage, "add_model_trace"):
             return
         try:
@@ -5804,6 +5840,8 @@ def _make_handler_class(ctx: WebAppContext):
                             "shop_status": res.get("shop_status"),
                         },
                     )
+                    if not pending_action and res.get("scene_status") == "executed":
+                        ctx.schedule_post_shop_scene_end(action)
                     self._send_json(HTTPStatus.OK, res)
                     return
 
