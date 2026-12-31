@@ -835,9 +835,9 @@ class DeskGreeterApp:
             daemon=True,
         ).start()
         self._trace_session("welcome_start")
-        # 语音唤醒「你好松果」仅播 0.28s 清脆响应提示音并立刻拉起 O5，由 O5 就绪后主动问候，
-        # 彻底消除“迎宾语说完但 O5 还在 3-4s 建会话导致第一句口令丢失”的盲区；人形走近/触屏保留完整迎宾语。
-        if trigger_type == "voice_wake" and not welcome_override:
+        # 统一用 0.28s 清脆响应提示音并立刻拉起 O5，由 O5 就绪后按统一音量只问候 1 次，
+        # 彻底消除“先满音量静态播报迎宾语 -> 建会话盲区首句丢失 -> O5 再小声重复问候”的双重播报问题。
+        if not welcome_override:
             self._play_wake_chime()
         else:
             self._play_welcome_greeting(settings, text_override=welcome_override)
@@ -893,7 +893,8 @@ class DeskGreeterApp:
             self.guard.enter_error_recover(reason=result.error_message or result.end_reason)
             self._ui.show(self._disp, self._build_view_state(settings))
         else:
-            self.guard.complete_standby(enter_cooldown=True)
+            # 会话结束后要求镜头前人员离开再进入才二次触发 vision_auto，防止静坐办公时反复循环唤醒
+            self.guard.complete_standby(enter_cooldown=True, require_leave=True)
         # 退出 O5 回待机后恢复「你好松果」语音唤醒监听
         if hasattr(self, "_voice_wake") and self._voice_wake_enabled:
             self._voice_wake.resume()

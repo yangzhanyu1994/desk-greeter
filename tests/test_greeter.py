@@ -1308,6 +1308,31 @@ class TestGuardLogic(unittest.TestCase):
         self.assertEqual(sm.state, guard_logic.GuardState.HANDOFF_ACTIVE)
         self.assertEqual(sm.last_trigger_type, "touch_button")
 
+    def test_require_leave_prevents_repeated_self_wake_while_seated(self) -> None:
+        clock = FakeClock(0.0)
+        sm = guard_logic.GuardStateMachine(
+            config=guard_logic.GuardConfig(
+                min_box_ratio=0.12,
+                hold_seconds=1.0,
+                cooldown_seconds=5.0,
+                leave_reset_seconds=2.5,
+            ),
+            clock=clock,
+        )
+        sm.mark_ready(0.0)
+        sm.complete_standby(now=10.0, enter_cooldown=True, require_leave=True)
+        # 冷却结束后，人一直坐在镜头前不动不应反复自动触发
+        for t in (16.0, 18.0, 22.0, 30.0):
+            self.assertIsNone(sm.process_detection([0.25], now=t))
+        self.assertEqual(sm.state, guard_logic.GuardState.STANDBY)
+        # 连续离开画面 >= 2.5s 后才解锁
+        self.assertIsNone(sm.process_detection([], now=31.0))
+        self.assertIsNone(sm.process_detection([], now=32.5))
+        self.assertIsNone(sm.process_detection([], now=33.6))
+        # 新访客再次走近停留 1.0s 正常触发
+        self.assertIsNone(sm.process_detection([0.25], now=34.0))
+        self.assertEqual(sm.process_detection([0.25], now=35.1), "vision_auto")
+
 
 class TestSupervisor(unittest.TestCase):
     """supervisor.py：cam 释放顺序、静音 35s、硬上限 180s、401 快速退回、end_session 3s。"""

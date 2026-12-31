@@ -45,6 +45,7 @@ class GuardConfig:
     max_missed_frames: int = 2
     cooldown_seconds: float = 5.0
     error_recover_seconds: float = 8.0
+    leave_reset_seconds: float = 2.5
 
 
 class PersonPresenceDetector:
@@ -151,6 +152,8 @@ class GuardStateMachine:
         self.last_trigger_type: Optional[str] = None
         self.last_error: str = ""
         self.session_started_at: Optional[float] = None
+        self._require_leave: bool = False
+        self._absence_since: Optional[float] = None
 
     def _now(self, now: Optional[float]) -> float:
         return self._clock() if now is None else float(now)
@@ -213,6 +216,28 @@ class GuardStateMachine:
             self.detector.reset()
             return None
 
+        # 上一轮结束后若要求“人离开再进”，必须先连续无人近距遮挡 >= leave_reset_seconds 才解锁自动唤醒，
+        # 避免人坐在机器前办公或顾客未离开时被每隔几秒无限循环唤醒。
+        if self._require_leave:
+            if box_ratios is None:
+                max_ratio = 0.0
+            elif isinstance(box_ratios, (int, float)):
+                max_ratio = max(0.0, float(box_ratios))
+            else:
+                max_ratio = max((max(0.0, float(r)) for r in box_ratios), default=0.0)
+            if max_ratio >= self.config.min_box_ratio:
+                self._absence_since = None
+                self.detector.reset()
+                return None
+            if self._absence_since is None:
+                self._absence_since = ts
+                return None
+            if (ts - self._absence_since) < max(0.0, self.config.leave_reset_seconds):
+                return None
+            self._require_leave = False
+            self._absence_since = None
+            self.detector.reset()
+
         if self.detector.update(box_ratios, ts):
             self.detector.reset()
             self.last_trigger_type = "vision_auto"
@@ -235,6 +260,8 @@ class GuardStateMachine:
         trigger = str(source).strip() or "touch_button"
         self.detector.reset()
         self.cooldown_until = 0.0
+        self._require_leave = False
+        self._absence_since = None
         self.last_trigger_type = trigger
         self._set_state(GuardState.HANDOFF_ACTIVE, ts)
         return True
@@ -255,11 +282,14 @@ class GuardStateMachine:
         now: Optional[float] = None,
         *,
         enter_cooldown: bool = True,
+        require_leave: bool = False,
     ) -> None:
         """完成 O5 退出与资源回收，回到 STANDBY 并开启冷却期。"""
         ts = self._now(now)
         self.detector.reset()
         self.session_started_at = None
+        self._require_leave = bool(require_leave)
+        self._absence_since = None
         if enter_cooldown and self.config.cooldown_seconds > 0:
             self.cooldown_until = ts + self.config.cooldown_seconds
         self._set_state(GuardState.STANDBY, ts)
